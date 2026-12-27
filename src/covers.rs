@@ -42,7 +42,7 @@ impl App {
         let albums = self.albums.clone();
         egui::Panel::top("size").frame(egui::Frame::NONE.fill(grey(46)).inner_margin(4.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{} {}", rd_zentunes::text::thousands(albums.len()), if self.nav == crate::app::Nav::Videos { "series and videos" } else { "albums" })).color(grey(210)));
+                ui.label(egui::RichText::new(format!("{} {}", rd_zentunes::text::thousands(albums.len()), if self.videos { "seasons and videos" } else { "albums" })).color(grey(210)));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let mut size = self.lib.settings.grid_size;
                     if ui.add(egui::Slider::new(&mut size, 90.0..=250.0).show_value(false)).on_hover_text("Cover size").changed() {
@@ -54,7 +54,7 @@ impl App {
         ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, grey(24));
         let size = self.lib.settings.grid_size;
         let columns = (((ui.available_width() - 24.0) / (size + 22.0)).floor() as usize).max(1);
-        let step = vec2((ui.available_width() - 24.0) / columns as f32, size + 48.0);
+        let step = vec2((ui.available_width() - 24.0) / columns as f32, size + 58.0);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut scroll = ScrollArea::vertical().id_salt("grid").auto_shrink(false);
         if self.scroll_to.take() == Some(0) {
@@ -68,7 +68,7 @@ impl App {
                     let art = Rect::from_min_size(pos2(left, r.top() + 12.0), Vec2::splat(size));
                     let ready = a.tracks.iter().any(|t| self.available(&self.lib.tracks[t]));
                     let on = a.tracks.iter().all(|t| self.selection.contains(t));
-                    let resp = ui.interact(art, Id::unique(("album", i)), Sense::click());
+                    let resp = ui.interact(art.with_max_y(art.bottom() + 46.0), Id::unique(("album", i)), Sense::click());
                     let p = ui.painter();
                     if on {
                         p.rect_filled(art.expand(4.0), 3.0, paint::BLUE);
@@ -77,6 +77,7 @@ impl App {
                     let text = |n: f32| Rect::from_min_size(art.left_bottom() + vec2(0.0, 5.0 + 14.0 * n), vec2(size, 14.0));
                     cell(p, text(0.0), &a.title, bold(11.5), grey(if ready { 240 } else { 120 }), Align::Min);
                     cell(p, text(1.0), &a.artist, font(11.5), grey(if ready { 170 } else { 100 }), Align::Min);
+                    cell(p, text(if a.artist.is_empty() { 1.0 } else { 2.0 }), &a.note, font(11.0), grey(if ready { 140 } else { 90 }), Align::Min);
                     let mut resp = resp;
                     let mut play = false;
                     if ready && ui.rect_contains_pointer(art) {
@@ -176,7 +177,7 @@ impl App {
         let line = |up: f32| Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - up - 17.0), pos2(area.right() - 20.0, area.bottom() - up));
         let light = if ready { Color32::WHITE } else { ink(false, false) };
         cell(&p, line(42.0), &a.title, bold(13.0), light, Align::Center);
-        cell(&p, line(26.0), &a.artist, font(12.5), light, Align::Center);
+        cell(&p, line(26.0), &if a.note.is_empty() { a.artist.clone() } else { format!("{}  {}", a.artist, a.note) }, font(12.5), light, Align::Center);
 
         let bar = Rect::from_center_size(pos2(middle, area.bottom() - 14.0), vec2((area.width() * 0.6).max(100.0), 12.0));
         let slide = ui.interact(bar.expand(3.0), Id::unique("flow bar"), Sense::click_and_drag());

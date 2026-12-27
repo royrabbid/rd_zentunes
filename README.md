@@ -82,8 +82,21 @@ counts and playlists. The next episode follows by itself.
   click it to make it large again.
 - `Left` / `Right` jump 10 seconds, `Up` / `Down` change the volume, `S` changes
   subtitles and `A` the sound track. Right-click the picture for a menu.
-- The usual view is a grid of pictures, one for each series, album or single video.
-  Double-click a series to see its episodes, or choose **as List** or **as Album List**.
+- The usual view is a grid of pictures, one for each season, album or single video.
+  Double-click a season to see its episodes, or choose **as List** or **as Album List**.
+- Lists that hold only videos have columns for the series, season and episode.
+
+### Pictures for seasons
+
+A season shows a frame of its first episode until you choose a picture. Right-click it
+and open **Picture**:
+
+- **Choose Season Picture…** takes a JPG, PNG, WebP, BMP or GIF file.
+- **Use the Frame Playing Now** takes what is on the screen. While a video plays,
+  right-clicking it offers the same for its own season.
+- **Back to the Automatic Picture** undoes the choice.
+
+This works for music albums too. The app keeps its own copy of the picture.
 
 ## Removing
 
@@ -94,10 +107,21 @@ in the sidebar, where a right-click puts them back.
 
 ## Tags
 
-Select one or more songs or videos and press `Ctrl+T`, or right-click and choose
-**Edit Tags**. For videos, the album is the series, the disc is the season and the
-track is the episode. With several selected, only the fields you fill in change, and
-their episodes can be numbered in order.
+Select songs or videos and press `Ctrl+T`, or right-click and choose **Edit Tags…**.
+The tag editor lists the files, with the tags of the chosen ones below. Click, `Ctrl`
+and `Shift` choose files; what you type goes into all the chosen ones. Videos have a
+series, season and episode, where songs have an album, disc and track.
+
+| Tool | |
+|---|---|
+| Tags from Name | Fills the tags from the file names with a template such as `%2 S%DE%6 %3`, and shows the result before you apply it. For videos, **Automatic** needs no template |
+| Number | Numbers the chosen files in order, from any number |
+| Replace | Finds and replaces text in one field or all, or removes it |
+| Case | Lower case, upper case, or capitals for each word or the first |
+| Swap | Exchanges artist, album (series) and name |
+| Undo, Redo, Revert | Nothing is saved until you press **Save** |
+
+The `▾` beside each field offers the names already in your library.
 
 New videos start with tags read from names such as `Robots.S01E02.The Move.mkv` or
 `Robots/Season 1/02 - The Move.mkv`. Tags you edit are kept in the library, not in the
@@ -134,13 +158,14 @@ even if the music has moved to another drive.
 
 - `~/.local/share/rd_zentunes/library.json`: library, playlists and
   settings, and under `sources` the folders and drives your media is loaded from.
+- `~/.local/share/rd_zentunes/art`: the pictures you chose for seasons and albums.
 - `~/.cache/rd_zentunes/covers`: small copies of covers and pictures from videos. Safe to delete.
 
 ## Code
 
 `src/sources.rs` finds drives, `scan.rs` reads tags, `library.rs` holds songs and
 playlists, `player.rs`, `video.rs` and `queue.rs` play. `eq.rs` is the
-equalizer, and `series.rs` reads file names. `app.rs` is the window's state;
+equalizer, `series.rs` reads file names, and `tags.rs` has the tools of the tag editor. `app.rs` is the window's state;
 `chrome.rs`, `list.rs`, `covers.rs`, `stage.rs`, `mixer.rs` and `tagger.rs` draw it. `build-release.sh` runs
 the tests and builds; `deps.sh` installs what is missing.
 

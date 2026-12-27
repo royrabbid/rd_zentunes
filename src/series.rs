@@ -40,6 +40,18 @@ fn numbered(s: &str, at: usize, words: &[&str], max: usize) -> Option<(u32, usiz
     words.iter().find_map(|w| s[at..].starts_with(w).then(|| number(s, skip(s, at + w.len()), max)).flatten())
 }
 
+/// Where an episode's number really ends: "05x08a" is half of episode 8.
+fn half(s: &str, at: usize) -> usize {
+    at + usize::from(matches!(s.as_bytes().get(at), Some(b'a'..=b'd')) && ends(s, at + 1))
+}
+
+/// "s3", "Season III" or "sIII" as a whole name.
+fn roman(name: &str) -> Option<u32> {
+    let low = name.trim().to_ascii_lowercase();
+    let n = ["temporada", "season", "s"].iter().find_map(|w| low.strip_prefix(w))?.trim_matches([' ', '.', '_', '-']);
+    ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"].iter().position(|r| *r == n).map(|i| i as u32 + 1)
+}
+
 fn ends(s: &str, at: usize) -> bool {
     !s[at..].chars().next().is_some_and(char::is_alphanumeric)
 }
@@ -56,16 +68,19 @@ fn mark(s: &str) -> Option<Mark> {
             while let Some((_, e)) = numbered(s, end + usize::from(s[end..].starts_with('-')), &["e"], 4) {
                 end = e;
             }
+            let end = half(s, end);
             if ends(s, end) {
                 return Some(Mark { start: i, end, season: Some(season), episode });
             }
         }
-        if let Some((season, a)) = number(s, i, 2)
+        // "3x04", also as "Temp3x04".
+        if let Some((season, a)) = number(s, i, 2).or_else(|| numbered(s, i, SEASON, 2))
             && s[a..].starts_with('x')
             && let Some((episode, end)) = number(s, a + 1, 3)
             && end - a > 2
-            && ends(s, end)
+            && ends(s, half(s, end))
         {
+            let end = half(s, end);
             return Some(Mark { start: i, end, season: Some(season), episode });
         }
     }
@@ -77,6 +92,9 @@ fn mark(s: &str) -> Option<Mark> {
 
 /// "Season 2" or "Robots Season 2": what comes before, and the number.
 fn season_folder(name: &str) -> Option<(String, u32)> {
+    if let Some(n) = roman(name) {
+        return Some((String::new(), n));
+    }
     let low = name.to_ascii_lowercase();
     let mut before = ' ';
     let mut starts = low.char_indices().filter(|(_, c)| !std::mem::replace(&mut before, *c).is_alphanumeric()).map(|(i, _)| i);
@@ -127,12 +145,19 @@ pub fn guess(path: &str) -> Guess {
     let file = folders.pop().unwrap_or("");
     let stem = file.rsplit_once('.').map_or(file, |p| p.0);
     let low = stem.to_ascii_lowercase();
-    let season = folders.last().and_then(|f| season_folder(f));
+    // The nearest folder that names a season; the series is above it.
+    let at = (folders.len().saturating_sub(2)..folders.len()).rev().find(|i| season_folder(folders[*i]).is_some());
+    let season = at.and_then(|i| season_folder(folders[i]));
     // Inside a season's folder, "02 - Name" is enough.
     let found = mark(&low).or_else(|| {
         season.as_ref()?;
-        let (episode, end) = number(&low, 0, 3).filter(|(_, e)| ends(&low, *e))?;
-        Some(Mark { start: 0, end, season: None, episode })
+        if let Some((episode, end)) = number(&low, 0, 3).filter(|(_, e)| ends(&low, *e)) {
+            return Some(Mark { start: 0, end, season: None, episode });
+        }
+        // "Name - Part 7"
+        let mut before = ' ';
+        let mut starts = low.char_indices().filter(|(_, c)| !std::mem::replace(&mut before, *c).is_alphanumeric()).map(|(i, _)| i);
+        starts.find_map(|i| numbered(&low, i, &["parte", "part"], 3).filter(|(_, e)| ends(&low, *e)).map(|(episode, end)| Mark { start: i, end, season: None, episode }))
     });
     let Some(m) = found else {
         let (title, year) = clean(stem);
@@ -142,7 +167,7 @@ pub fn guess(path: &str) -> Guess {
     if series.is_empty() {
         series = match &season {
             Some((name, _)) if !name.is_empty() => name.clone(),
-            Some(_) => folders.iter().rev().nth(1).map(|f| clean(f).0).unwrap_or_default(),
+            Some(_) => at.and_then(|i| i.checked_sub(1)).map(|i| clean(folders[i]).0).unwrap_or_default(),
             None => folders.last().map(|f| clean(f).0).unwrap_or_default(),
         };
     }
@@ -167,6 +192,10 @@ mod tests {
             ("Robots (2016)/Season 2/04 - Snow.mkv", "Robots", 2, 4, "Snow", 0),
             ("Robots Season 3/Episode 7.avi", "Robots", 3, 7, "Episode 7", 0),
             ("La casa/Temporada 1/Capítulo 5 - Adiós.mp4", "La casa", 1, 5, "Adiós", 0),
+            ("Ren&Stimpy/Ren Y Stimpy 05x08a Sammy y yo.avi", "Ren Y Stimpy", 5, 8, "Sammy y yo", 0),
+            ("vInvasion/sIII/New folder/V.Invasion.Temp3x04_Español.avi", "V Invasion", 3, 4, "Español", 0),
+            ("vInvasion/sII/V Invasion - Parte7_ESP.avi", "V Invasion", 2, 7, "ESP", 0),
+            ("Films/Big Film Part 2.mkv", "", 0, 0, "Big Film Part 2", 0),
             ("Course/Episode 12 Loops.mp4", "Course", 0, 12, "Loops", 0),
             ("Show S01E01 1080p.mkv", "Show", 1, 1, "Episode 1", 0),
             ("Films/Big.Film.2019.1080p.BluRay.mkv", "", 0, 0, "Big Film", 2019),

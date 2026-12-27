@@ -285,7 +285,11 @@ impl App {
                 out.push(Cmd::Pick(Pick::Source));
             }
             for s in &self.lib.sources {
-                self.entry(ui, Nav::Source(s.id), &s.name, out);
+                // Two with the same name are told apart by the folder they are in.
+                let twin = self.lib.sources.iter().any(|o| o.id != s.id && o.name == s.name);
+                let parent = s.root.parent().and_then(|p| p.file_name()).filter(|_| twin);
+                let name = parent.map_or(s.name.clone(), |p| format!("{} ({})", s.name, p.to_string_lossy()));
+                self.entry(ui, Nav::Source(s.id), &name, out);
             }
             let (r, add) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
             let ink = if add.hovered() { TEXT } else { HEADER };
@@ -455,7 +459,8 @@ impl App {
         let Some(mut d) = self.dialog.take() else { return };
         let mut close = false;
         let modal = egui::Modal::new(Id::unique("dialog")).frame(Frame::popup(&self.ctx.global_style()).inner_margin(16.0)).show(&self.ctx.clone(), |ui| {
-            ui.set_width(400.0);
+            let wide = matches!(d, Dialog::Tags(_));
+            ui.set_width(if wide { (self.ctx.content_rect().width() - 80.0).clamp(400.0, 1060.0) } else { 400.0 });
             ui.spacing_mut().item_spacing.y = 8.0;
             let title = |ui: &mut Ui, t: &str| ui.label(egui::RichText::new(t).font(bold(14.0)));
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -493,7 +498,7 @@ impl App {
                 Dialog::Info(id) => {
                     close = self.info(ui, *id, out);
                 }
-                Dialog::Tags(form) => close = form.show(ui, out),
+                Dialog::Tags(form) => close = form.show(ui, self, out),
                 Dialog::SavePreset(name) => {
                     title(ui, "Save this curve as a preset");
                     let edit = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
@@ -529,7 +534,12 @@ impl App {
             }
         });
         // A command may already have opened the next dialog.
-        if !close && !modal.should_close() {
+        // Esc or a click beside it must not lose unsaved tags.
+        let unsaved = matches!(&d, Dialog::Tags(f) if f.dirty());
+        if unsaved && !close && modal.should_close() && let Dialog::Tags(f) = &mut d {
+            f.note = "Choose Save or Cancel first".into();
+        }
+        if !close && (unsaved || !modal.should_close()) {
             self.dialog = Some(d);
         }
     }

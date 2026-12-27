@@ -36,6 +36,8 @@ pub enum Pick {
     Source,
     /// Songs and videos, one by one.
     Files,
+    /// A picture for `art_for`.
+    Art,
     Relocate(u32),
     Xml,
     M3u,
@@ -87,7 +89,11 @@ pub enum Cmd {
     Check(Vec<u32>, bool),
     Info(u32),
     EditTags(Vec<u32>),
-    Tag(Vec<u32>, Tags),
+    Tag(Vec<(u32, Tags)>),
+    /// Pictures for albums and seasons, by their keys.
+    ChooseArt(Vec<String>),
+    FrameArt(Vec<String>),
+    ResetArt(Vec<String>),
     /// Back to the tags in the files.
     Untag(Vec<u32>),
     Reveal(u32),
@@ -165,6 +171,10 @@ pub struct App {
     pub playing: Option<u32>,
     failures: u32,
     pub art: RefCell<Art>,
+    /// What the picture being chosen is for.
+    art_for: Vec<String>,
+    art_tx: Sender<(String, Result<(), String>)>,
+    art_rx: Receiver<(String, Result<(), String>)>,
 
     watches: HashMap<u32, Watch>,
     watch_tx: Sender<(u32, Option<PathBuf>)>,
@@ -176,6 +186,8 @@ pub struct App {
     pick_rx: Receiver<(Pick, PathBuf)>,
 
     pub nav: Nav,
+    /// The list holds only videos.
+    pub videos: bool,
     pub search: String,
     /// Chosen genre, artist and album in the column browser.
     pub filter: [Option<String>; 3],
@@ -224,8 +236,9 @@ impl App {
         let (scan_tx, scan_rx) = channel();
         let (pick_tx, pick_rx) = channel();
         let (art_tx, art_rx) = channel();
+        let (chosen_tx, chosen_rx) = channel();
         let art = Art {
-            loader: Loader::new(library::cache_dir().join("covers"), art_tx, wake(ctx)),
+            loader: Loader::new(library::cache_dir().join("covers"), art_dir(), art_tx, wake(ctx)),
             rx: art_rx,
             textures: HashMap::new(),
             pending: HashSet::new(),
@@ -249,6 +262,9 @@ impl App {
             playing: None,
             failures: 0,
             art: RefCell::new(art),
+            art_for: Vec::new(),
+            art_tx: chosen_tx,
+            art_rx: chosen_rx,
             watches: HashMap::new(),
             watch_tx,
             watch_rx,
@@ -258,6 +274,7 @@ impl App {
             pick_tx,
             pick_rx,
             nav: Nav::All,
+            videos: false,
             search: String::new(),
             filter: Default::default(),
             columns: Default::default(),
@@ -461,24 +478,25 @@ impl App {
 
     pub fn sort_shown(&self) -> Option<(Col, bool)> {
         match self.nav {
-            Nav::All | Nav::Source(_) => Some(self.lib.settings.sort),
+            Nav::Source(_) if self.videos => Some(self.lib.settings.video_sort),
             Nav::Videos => Some(self.lib.settings.video_sort),
+            Nav::All | Nav::Source(_) => Some(self.lib.settings.sort),
             _ => self.list_sort,
         }
     }
 
     pub fn shown_columns(&self) -> &Vec<(Col, f32)> {
         let s = &self.lib.settings;
-        if self.nav == Nav::Videos { &s.video_columns } else { &s.columns }
+        if self.videos { &s.video_columns } else { &s.columns }
     }
 
     fn columns_mut(&mut self) -> &mut Vec<(Col, f32)> {
         let s = &mut self.lib.settings;
-        if self.nav == Nav::Videos { &mut s.video_columns } else { &mut s.columns }
+        if self.videos { &mut s.video_columns } else { &mut s.columns }
     }
 
     pub fn col_label(&self, c: Col) -> &'static str {
-        if self.nav == Nav::Videos { c.video_label() } else { c.label() }
+        if self.videos { c.video_label() } else { c.label() }
     }
 
     fn refresh(&mut self) {
@@ -493,10 +511,12 @@ impl App {
             Nav::Playlist(p) => lib.playlists.iter().find(|x| x.id == p).map(|p| p.tracks.clone()).unwrap_or_default(),
         };
         ids.retain(|id| lib.tracks.contains_key(id));
+        // A list with nothing but videos has their columns, wherever it is.
+        self.videos = self.nav == Nav::Videos || (!ids.is_empty() && ids.iter().all(|id| lib.tracks[id].is_video()));
         let words: Vec<String> = fold(&self.search).split_whitespace().map(str::to_string).collect();
         ids.retain(|id| lib.tracks[id].matches(&words));
         if lib.settings.browser && lib.settings.view == View::List {
-            let videos = self.nav == Nav::Videos;
+            let videos = self.videos;
             // For videos: genre, series and season.
             let field = |t: &Track, i: usize| match i {
                 0 => t.genre.clone(),
@@ -589,7 +609,50 @@ impl App {
         None
     }
 
+    pub fn has_own_art(&self, key: &str) -> bool {
+        art::chosen(&art_dir(), key).exists()
+    }
+
+    /// Reads it again when it is next shown.
+    fn forget_art(&mut self, key: &str) {
+        let hash = text::hash(key);
+        let art = self.art.get_mut();
+        art.textures.remove(&hash);
+        art.pending.remove(&hash);
+        art.none.remove(&hash);
+        self.ctx.request_repaint();
+    }
+
+    fn set_art(&self, keys: Vec<String>, from: art::From) {
+        let (tx, ctx) = (self.art_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            for k in keys {
+                let done = art::choose(&art_dir(), &k, &from);
+                let failed = done.is_err();
+                let _ = tx.send((k, done));
+                ctx.request_repaint();
+                if failed {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Says what went wrong, without closing a tag editor with unsaved work.
+    fn complain(&mut self, title: &str, text: String) {
+        match &mut self.dialog {
+            Some(Dialog::Tags(form)) => form.note = text,
+            d => *d = Some(Dialog::Message(title.into(), text)),
+        }
+    }
+
     fn poll_art(&mut self) {
+        while let Ok((key, done)) = self.art_rx.try_recv() {
+            match done {
+                Ok(()) => self.forget_art(&key),
+                Err(e) => self.complain("The picture was not changed", e),
+            }
+        }
         let art = self.art.get_mut();
         let now = self.ctx.cumulative_pass_nr();
         while let Ok(c) = art.rx.try_recv() {
@@ -763,6 +826,7 @@ impl App {
             let path = match what {
                 Pick::Source | Pick::Relocate(_) => d.set_title("Choose a folder or drive with music or videos").pick_folder(),
                 Pick::Files => None,
+                Pick::Art => d.set_title("Choose a picture").add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "bmp", "gif", "JPG", "JPEG", "PNG", "WEBP"]).pick_file(),
                 Pick::Xml => d.set_title("Import Library").add_filter("Library XML", &["xml"]).pick_file(),
                 Pick::M3u => d.set_title("Import Playlist").add_filter("Playlists", &["m3u", "m3u8"]).pick_file(),
                 Pick::LoadPreset => d.set_title("Load Equalizer Preset").add_filter("Equalizer presets", &["json"]).pick_file(),
@@ -788,6 +852,10 @@ impl App {
             Pick::StorePreset => self.lib.settings.eq.now(&self.preset_name).write(&path).map(|()| None),
             Pick::Source => return self.add_source(path),
             Pick::Files => return self.add_file(&path),
+            Pick::Art => {
+                let keys = std::mem::take(&mut self.art_for);
+                return self.set_art(keys, art::From::File(path));
+            }
             Pick::Relocate(id) => return self.relocate(id, path),
             Pick::Xml => import::library_xml(&mut self.lib, &path).map(|r| {
                 let missing = if r.matched < r.songs { "\n\nSongs that were not found are not in any of your sources. After adding a source, you can import the file again." } else { "" };
@@ -946,7 +1014,7 @@ impl App {
             Cmd::Sort(col) => {
                 let next = |now: Option<(Col, bool)>, c: Col| (c, now.is_none_or(|n| n.0 != c || !n.1));
                 match (self.nav, col) {
-                    (Nav::Videos, Some(c)) => self.lib.settings.video_sort = next(Some(self.lib.settings.video_sort), c),
+                    (Nav::Videos | Nav::Source(_), Some(c)) if self.videos => self.lib.settings.video_sort = next(Some(self.lib.settings.video_sort), c),
                     (Nav::Videos, None) => {}
                     (Nav::All | Nav::Source(_), Some(c)) => self.lib.settings.sort = next(Some(self.lib.settings.sort), c),
                     (Nav::All | Nav::Source(_), None) => {}
@@ -1092,11 +1160,26 @@ impl App {
             }
             Cmd::Info(id) => self.dialog = Some(Dialog::Info(id)),
             Cmd::EditTags(ids) => {
-                self.ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("tags open")));
-                self.dialog = Form::new(self, ids).map(|f| Dialog::Tags(Box::new(f)));
+                self.dialog = Form::new(self, &ids).map(|f| Dialog::Tags(Box::new(f)));
             }
-            Cmd::Tag(ids, tags) => {
-                self.lib.tag(&ids, &tags);
+            Cmd::Tag(list) => {
+                let mut moved = std::collections::HashMap::new();
+                for (id, tags) in list {
+                    let Some(old) = self.lib.tracks.get(&id).map(Track::album_key) else { continue };
+                    self.lib.tag(&[id], &tags);
+                    let new = self.lib.tracks[&id].album_key();
+                    if old != new {
+                        moved.entry(old).or_insert(new);
+                    }
+                }
+                // A chosen picture follows an album or season that was renamed,
+                // but not a few episodes that went to another one.
+                for (old, new) in moved.iter().filter(|(old, _)| !self.lib.tracks.values().any(|t| t.album_key() == **old)) {
+                    let (old, new) = (art::chosen(&art_dir(), old), art::chosen(&art_dir(), new));
+                    if old.exists() && !new.exists() {
+                        let _ = std::fs::copy(&old, &new);
+                    }
+                }
                 self.art.get_mut().none.clear();
                 self.changed();
             }
@@ -1105,6 +1188,22 @@ impl App {
                 self.changed();
                 let sources: HashSet<u32> = ids.iter().filter_map(|id| self.lib.tracks.get(id)).map(|t| t.source).collect();
                 sources.into_iter().for_each(|s| self.rescan(s));
+            }
+            Cmd::ChooseArt(keys) => {
+                self.art_for = keys;
+                self.pick(Pick::Art);
+            }
+            Cmd::FrameArt(keys) => {
+                if let Some(p) = self.player.screen().and(self.playing).and_then(|id| self.lib.tracks.get(&id)).and_then(|t| self.path(t)) {
+                    self.set_art(keys, art::From::Frame(p, self.player.position().as_secs_f64()));
+                }
+            }
+            Cmd::ResetArt(keys) => {
+                for k in keys {
+                    // Only the app's own copy: see `art::choose`.
+                    let _ = std::fs::remove_file(art::chosen(&art_dir(), &k));
+                    self.forget_art(&k);
+                }
             }
             Cmd::Watch(on) => {
                 self.watching = on && self.player.screen().is_some();
@@ -1251,6 +1350,11 @@ impl App {
             self.save_failed = false;
         }
     }
+}
+
+/// The pictures the user chose. Part of the library, not of the cache.
+fn art_dir() -> PathBuf {
+    library::data_dir().join("art")
 }
 
 /// Keeps the screen from locking during a video.

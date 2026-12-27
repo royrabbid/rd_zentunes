@@ -150,6 +150,10 @@ impl App {
             item(ui, out, if self.player.is_playing() { "Pause" } else { "Play" }, "Space", true, Cmd::PlayPause);
             item(ui, out, if self.fullscreen { "Leave Full Screen" } else { "Full Screen" }, "F", true, Cmd::Fullscreen(!self.fullscreen));
             ui.separator();
+            if let Some(id) = self.playing {
+                item(ui, out, "Use This Frame as Picture", "", true, Cmd::FrameArt(self.art_keys(&[id])));
+                ui.separator();
+            }
             item(ui, out, "Next Subtitles", "S", true, Cmd::Cycle("sub"));
             item(ui, out, "Next Sound Track", "A", true, Cmd::Cycle("audio"));
             ui.separator();

@@ -41,6 +41,8 @@ fn value(app: &App, t: &Track, c: Col) -> String {
         Col::Name => t.title.clone(),
         Col::Time => if t.millis > 0 { text::clock(t.millis) } else { String::new() },
         Col::Artist => t.artist.clone(),
+        // Among music, the season would not have a column of its own.
+        Col::Album if t.is_video() && !app.videos && t.disc > 0 => format!("{}, Season {}", t.album, t.disc),
         Col::Album => t.album.clone(),
         Col::Genre => t.genre.clone(),
         Col::Rating => String::new(),
@@ -109,6 +111,7 @@ impl App {
                 Nav::Auto(_) => ("Nothing here yet", "This list fills itself as you add and play music."),
                 Nav::Source(id) if self.root(id).is_none() => ("Not connected", "Plug in or mount this drive, and its songs will be added."),
                 Nav::Videos => ("No videos yet", "Videos in your sources appear here: MP4, MKV, WebM, AVI, MOV, MPEG, WMV and more."),
+                Nav::Source(_) => ("No music or videos in this folder", "Files you put in it appear here by themselves. To take it off the list, right-click its name."),
                 _ => ("No songs here", "MP3, AAC, ALAC, FLAC, Ogg Vorbis, WAV and AIFF files are shown."),
             }
         };
@@ -134,7 +137,7 @@ impl App {
         let area = ui.max_rect();
         ui.allocate_rect(area, Sense::hover());
         let w = area.width() / 3.0;
-        let heads = if self.nav == Nav::Videos { [("Genre", "Genres"), ("Series", "Series"), ("Season", "Seasons")] } else { [("Genre", "Genres"), ("Artist", "Artists"), ("Album", "Albums")] };
+        let heads = if self.videos { [("Genre", "Genres"), ("Series", "Series"), ("Season", "Seasons")] } else { [("Genre", "Genres"), ("Artist", "Artists"), ("Album", "Albums")] };
         for (i, (one, many)) in heads.into_iter().enumerate() {
             let r = Rect::from_min_size(area.min + vec2(w * i as f32, 0.0), vec2(w, area.height()));
             let head = Rect::from_min_size(r.min, vec2(w, HEAD));
@@ -261,7 +264,8 @@ impl App {
         let line = |n: f32| Rect::from_min_size(art.left_bottom() + vec2(0.0, 3.0 + 14.0 * n), vec2(art.width(), 14.0));
         cell(ui.painter(), line(0.0), &a.title, bold(11.5), ink(false, ready), Align::Min);
         cell(ui.painter(), line(1.0), &a.artist, font(11.5), if ready { grey(165) } else { paint::OFFLINE }, Align::Min);
-        let resp = ui.interact(art, Id::unique(("block", first)), Sense::click());
+        cell(ui.painter(), line(if a.artist.is_empty() { 1.0 } else { 2.0 }), &a.note, font(11.5), if ready { grey(140) } else { paint::OFFLINE }, Align::Min);
+        let resp = ui.interact(art.with_max_y(art.bottom() + 45.0).intersect(r), Id::unique(("block", first)), Sense::click());
         if resp.double_clicked() {
             out.push(Cmd::PlayAll(a.tracks.clone()));
         } else if resp.clicked() {
@@ -385,6 +389,7 @@ impl App {
         ui.separator();
         item(ui, out, "Get Info", "", true, Cmd::Info(first));
         item(ui, out, "Edit Tags…", "", true, Cmd::EditTags(ids.clone()));
+        ui.menu_button("Picture", |ui| self.art_menu(ui, &ids, out));
         ui.menu_button("Rating", |ui| {
             for n in 0..=5u8 {
                 let label = if n == 0 { "None".to_string() } else { "★".repeat(n.into()) };

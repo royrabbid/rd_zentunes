@@ -89,10 +89,11 @@ impl Track {
             (self.disc, self.track_no, self.year) = (o.disc, o.track_no, o.year);
         }
     }
-    /// Songs with the same key belong to the same album, videos to the same series.
+    /// Songs with the same key belong to the same album, videos to the
+    /// same season of a series.
     pub fn album_key(&self) -> String {
         if self.is_video() {
-            return if self.album.is_empty() { format!("video/{}/{}", self.source, self.path) } else { format!("series/{}", fold(&self.album)) };
+            return if self.album.is_empty() { format!("video/{}/{}", self.source, self.path) } else { format!("series/{}/{}", fold(&self.album), self.disc) };
         }
         let by = if self.album.is_empty() {
             fold(&self.artist)
@@ -131,8 +132,6 @@ pub struct Tags {
     pub year: Option<u32>,
     pub disc: Option<u32>,
     pub track: Option<u32>,
-    /// Numbers the tracks in the order given, starting here.
-    pub number_from: Option<u32>,
 }
 
 /// Playlists that fill themselves.
@@ -305,8 +304,10 @@ pub struct Library {
 #[derive(Clone, Debug)]
 pub struct Album {
     pub key: String,
+    /// For videos, the series, its season, and how many episodes there are.
     pub title: String,
     pub artist: String,
+    pub note: String,
     pub tracks: Vec<u32>,
 }
 
@@ -327,6 +328,10 @@ impl Library {
         // The grid became the usual view in version 2. A view chosen since then stays.
         if f.version < 2 {
             f.settings.view = View::Grid;
+        }
+        // Version 3 understands more names of episodes.
+        if f.version < 3 {
+            f.tracks.iter_mut().filter(|t| !t.tagged && t.is_video()).for_each(Track::guess_series);
         }
         let top = f.sources.iter().map(|s| s.id).chain(f.playlists.iter().map(|p| p.id)).chain(f.tracks.iter().map(|t| t.id)).max();
         Ok(Library {
@@ -351,7 +356,7 @@ impl Library {
         }
         let mut tracks: Vec<&Track> = self.tracks.values().collect();
         tracks.sort_unstable_by_key(|t| t.id);
-        let out = Out { version: 2, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
+        let out = Out { version: 3, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
         let write = || -> std::io::Result<()> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -497,7 +502,7 @@ impl Library {
 
     /// Changes the tags of songs and videos, here in the library and not in their files.
     pub fn tag(&mut self, ids: &[u32], tags: &Tags) {
-        for (n, id) in ids.iter().enumerate() {
+        for id in ids {
             let Some(t) = self.tracks.get_mut(id) else { continue };
             let text = |to: &mut String, v: &Option<String>| v.iter().for_each(|v| *to = v.trim().into());
             text(&mut t.title, &tags.title);
@@ -507,7 +512,7 @@ impl Library {
             text(&mut t.genre, &tags.genre);
             text(&mut t.composer, &tags.composer);
             t.disc = tags.disc.unwrap_or(t.disc);
-            t.track_no = tags.number_from.map(|f| f.saturating_add(n as u32)).or(tags.track).unwrap_or(t.track_no);
+            t.track_no = tags.track.unwrap_or(t.track_no);
             t.year = tags.year.unwrap_or(t.year);
             t.tagged = true;
         }
@@ -619,15 +624,14 @@ impl Library {
             });
             let first = &self.tracks[&tracks[0]];
             if first.is_video() {
-                let seasons: HashSet<u32> = tracks.iter().map(|t| self.tracks[t].disc).filter(|d| *d > 0).collect();
-                let title = if first.album.is_empty() { first.title.clone() } else { first.album.clone() };
-                let artist = match (tracks.len(), seasons.len()) {
-                    _ if first.album.is_empty() => first.about(),
-                    (1, _) => "1 episode".into(),
-                    (n, 0 | 1) => format!("{n} episodes"),
-                    (n, s) => format!("{s} seasons, {n} episodes"),
+                let n = tracks.len();
+                let (title, artist, note) = if first.album.is_empty() {
+                    (first.title.clone(), first.about(), String::new())
+                } else {
+                    let season = if first.disc > 0 { format!("Season {}", first.disc) } else { String::new() };
+                    (first.album.clone(), season, format!("{n} episode{}", if n == 1 { "" } else { "s" }))
                 };
-                return Album { key, title, artist, tracks };
+                return Album { key, title, artist, note, tracks };
             }
             let artist = if !first.album_artist.is_empty() {
                 first.album_artist.clone()
@@ -637,9 +641,13 @@ impl Library {
                 "Various Artists".into()
             };
             let title = if first.album.is_empty() { "Unknown Album".into() } else { first.album.clone() };
-            Album { key, title, artist, tracks }
+            Album { key, title, artist, note: String::new(), tracks }
         }).collect();
-        albums.sort_by_cached_key(|a| (if self.tracks[&a.tracks[0]].is_video() { sort_key("") } else { sort_key(&a.artist) }, sort_key(&a.title), a.key.clone()));
+        albums.sort_by_cached_key(|a| {
+            let t = &self.tracks[&a.tracks[0]];
+            let video = t.is_video();
+            (if video { sort_key("") } else { sort_key(&a.artist) }, sort_key(&a.title), if video { t.disc } else { 0 }, a.key.clone())
+        });
         albums
     }
 

@@ -220,9 +220,10 @@ impl Probe {
     }
 }
 
-/// A picture from early in the video, at most `size` wide and high.
-pub fn picture(path: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let m = Mpv::new(&[("vo", "libmpv"), ("ao", "null"), ("aid", "no"), ("sid", "no"), ("sub-auto", "no"), ("pause", "yes"), ("hwdec", "no"), ("start", "15%"), ("hr-seek", "no")])?;
+/// A picture from the video, at most `size` wide and high. `start` is a time
+/// in seconds, or a part such as "15%".
+pub fn picture(path: &Path, size: u32, start: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let m = Mpv::new(&[("vo", "libmpv"), ("ao", "null"), ("aid", "no"), ("sid", "no"), ("sub-auto", "no"), ("pause", "yes"), ("hwdec", "no"), ("start", start), ("hr-seek", if start.ends_with('%') { "no" } else { "yes" })])?;
     let mut context = null_mut();
     let kind = c"sw";
     let params = [Param { kind: 1, data: kind.as_ptr() as *mut c_void }, Param { kind: 0, data: null_mut() }];

@@ -8,5 +8,6 @@ pub mod queue;
 pub mod scan;
 pub mod series;
 pub mod sources;
+pub mod tags;
 pub mod text;
 pub mod video;
