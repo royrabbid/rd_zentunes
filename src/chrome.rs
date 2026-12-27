@@ -268,9 +268,6 @@ impl App {
     }
 
     pub fn scanning(&self) -> Option<String> {
-        if self.writing() > 0 {
-            return Some(format!("Writing tags — {} files left", self.writing()));
-        }
         let (id, s) = self.scans.iter().min_by_key(|s| s.0)?;
         Some(format!("Looking through {} — {} files so far", self.lib.source_name(*id), text::thousands(s.files)))
     }
@@ -471,6 +468,24 @@ impl App {
         };
         cell(&p, Rect::from_min_max(pos2(r.center().x + 160.0, r.top()), r.max - vec2(12.0, 0.0)), &side, font(11.5), grey(165), Align::Max);
         etched(&p, r.center(), Align2::CENTER_CENTER, &self.summary, font(12.0), grey(220));
+    }
+
+    /// The little window with a progress bar, above everything else.
+    pub fn draw_progress(&self) {
+        let Some((text, part)) = self.progress() else { return };
+        let frame = Frame::popup(&self.ctx.global_style()).inner_margin(14.0);
+        egui::Area::new(Id::unique("progress")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -44.0)).interactable(false).show(&self.ctx, |ui| {
+            frame.show(ui, |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(260.0, 30.0), Sense::hover());
+                let p = ui.painter();
+                cell(p, Rect::from_min_size(r.min, vec2(r.width(), 16.0)), &text, font(12.5), Color32::WHITE, Align::Center);
+                let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 7.0), r.max);
+                gradient(p, bar, 3.5, grey(10), grey(48));
+                // A narrower one would not be round.
+                let w = (bar.width() * part.clamp(0.0, 1.0)).max(bar.height());
+                p.rect_filled(Rect::from_min_size(bar.min, vec2(w, bar.height())), 3.5, paint::accent());
+            });
+        });
     }
 
     // ---- Dialogs

@@ -11,7 +11,9 @@ use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::{ItemValue, Tag, TagItem, TagType};
 use std::borrow::Cow;
+use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// An error with its reasons.
 fn say(e: impl std::error::Error) -> String {
@@ -81,12 +83,12 @@ pub fn is_title(s: &str) -> bool {
 }
 
 /// Makes the tags in a file those of the library. Returns the new date and
-/// size of the file.
-pub fn write(path: &Path, want: &Values) -> Result<(i64, u64), String> {
+/// size of the file. `progress` goes up to 1000 while a copy is made.
+pub fn write(path: &Path, want: &Values, progress: &AtomicU32) -> Result<(i64, u64), String> {
     // A link stays a link.
     let path = &path.canonicalize().map_err(|e| e.to_string())?;
     if !video::is_video(&path.to_string_lossy()) {
-        with_copy(path, |copy| write_song(copy, want), |p| {
+        with_copy(path, progress, |copy| write_song(copy, want), |p| {
             let t = scan::read(p);
             (tags::values(&t), t.millis)
         }, want)?;
@@ -94,7 +96,7 @@ pub fn write(path: &Path, want: &Values) -> Result<(i64, u64), String> {
         match end(path).as_str() {
             "mkv" | "webm" => mkv::write(path, want)?,
             "avi" => avi::write(path, want)?,
-            "mp4" | "m4v" | "mov" => with_copy(path, |copy| write_mp4(copy, want), |p| (of_video(p).unwrap_or_default(), 0), &for_video(want))?,
+            "mp4" | "m4v" | "mov" => with_copy(path, progress, |copy| write_mp4(copy, want), |p| (of_video(p).unwrap_or_default(), 0), &for_video(want))?,
             e => return Err(format!("{} files have no place for tags", e.to_uppercase())),
         }
         if of_video(path) != Ok(for_video(want)) {
@@ -112,16 +114,36 @@ fn for_video(want: &Values) -> Values {
     v
 }
 
+/// Copies a file in parts, to tell how far it is. Each part is really on the
+/// drive before the next, or all of the waiting would come at the end.
+fn copy_file(from: &Path, to: &Path, progress: &AtomicU32) -> std::io::Result<()> {
+    const PART: u64 = 32 << 20;
+    let (from, to) = (std::fs::File::open(from)?, std::fs::File::create(to)?);
+    let meta = from.metadata()?;
+    to.set_permissions(meta.permissions())?;
+    let mut done = 0;
+    loop {
+        let n = std::io::copy(&mut (&from).take(PART), &mut &to)?;
+        done += n;
+        if n < PART {
+            break;
+        }
+        to.sync_data()?;
+        progress.store((done * 1000 / meta.len().max(1)).min(1000) as u32, Ordering::Relaxed);
+    }
+    if done == meta.len() { Ok(()) } else { Err(std::io::Error::other("the file changed while it was read")) }
+}
+
 /// Changes a copy, and lets it take the place of the file only when the copy
 /// has the right tags and still the same length.
-fn with_copy(path: &Path, change: impl Fn(&Path) -> Result<(), String>, read: impl Fn(&Path) -> (Values, u64), want: &Values) -> Result<(), String> {
+fn with_copy(path: &Path, progress: &AtomicU32, change: impl Fn(&Path) -> Result<(), String>, read: impl Fn(&Path) -> (Values, u64), want: &Values) -> Result<(), String> {
     let (have, millis) = read(path);
     if have == *want {
         return Ok(());
     }
     let copy = path.with_file_name(format!(".rd_zentunes-{}-{:?}.{}", std::process::id(), std::thread::current().id(), end(path)));
     let work = || {
-        std::fs::copy(path, &copy).map_err(|e| e.to_string())?;
+        copy_file(path, &copy, progress).map_err(|e| e.to_string())?;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| change(&copy))).unwrap_or_else(|_| Err("this file is damaged".into()))?;
         let (now, length) = read(&copy);
         if now != *want || length.abs_diff(millis) > 1500 {
@@ -185,7 +207,6 @@ fn write_song(path: &Path, want: &Values) -> Result<(), String> {
 
 /// Whether the file has an ID3v2.3 tag, so it can stay that way.
 fn version_23(path: &Path) -> bool {
-    use std::io::Read;
     let mut head = [0; 4];
     std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"ID3\x03"
 }

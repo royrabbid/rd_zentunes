@@ -15,7 +15,7 @@ use rd_zentunes::{filetags, import, rename, scan, video};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -164,6 +164,13 @@ struct Watch {
     _alive: Arc<()>,
 }
 
+/// How long the full progress bar stays when all is done.
+const FINISHED_SHOWN: Duration = Duration::from_millis(3000);
+
+fn files(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{} files", text::thousands(n)) }
+}
+
 /// Writes tags into files, one after the other.
 struct Writer {
     jobs: Option<Sender<(u32, PathBuf, Values)>>,
@@ -171,6 +178,10 @@ struct Writer {
     thread: Option<std::thread::JoinHandle<()>>,
     /// The files that are still to be written.
     left: Vec<u32>,
+    /// How many there were when the first of them began, or were added since.
+    total: usize,
+    /// How far the file being written is, up to 1000.
+    part: Arc<AtomicU32>,
     failed: Vec<String>,
 }
 
@@ -178,14 +189,18 @@ impl Writer {
     fn new(ctx: egui::Context) -> Self {
         let (jobs, todo) = channel::<(u32, PathBuf, Values)>();
         let (tx, done) = channel();
+        let part = Arc::new(AtomicU32::new(0));
+        let now = part.clone();
         let thread = std::thread::spawn(move || {
             for (id, path, tags) in todo {
-                let r = filetags::write(&path, &tags);
+                now.store(0, Ordering::Relaxed);
+                let r = filetags::write(&path, &tags, &now);
+                now.store(0, Ordering::Relaxed);
                 let _ = tx.send((id, tags, r));
                 ctx.request_repaint();
             }
         });
-        Writer { jobs: Some(jobs), done, thread: Some(thread), left: Vec::new(), failed: Vec::new() }
+        Writer { jobs: Some(jobs), done, thread: Some(thread), left: Vec::new(), total: 0, part, failed: Vec::new() }
     }
 }
 
@@ -228,6 +243,8 @@ pub struct App {
     scan_tx: Sender<scan::Msg>,
     scan_rx: Receiver<scan::Msg>,
     writer: Writer,
+    /// What was done to files a moment ago.
+    finished: Option<(String, Instant)>,
     pick_tx: Sender<(Pick, PathBuf)>,
     pick_rx: Receiver<(Pick, PathBuf)>,
 
@@ -255,6 +272,8 @@ pub struct App {
     stale: bool,
 
     unsaved: bool,
+    /// Not to wait with saving, except while the mouse is still choosing.
+    save_now: bool,
     saved: Instant,
     save_failed: bool,
     pub dialog: Option<Dialog>,
@@ -317,6 +336,7 @@ impl App {
             watch_rx,
             scans: HashMap::new(),
             writer: Writer::new(cc.egui_ctx.clone()),
+            finished: None,
             scan_tx,
             scan_rx,
             pick_tx,
@@ -340,6 +360,7 @@ impl App {
             focus_search: false,
             stale: true,
             unsaved: false,
+            save_now: false,
             saved: Instant::now(),
             save_failed: false,
             dialog,
@@ -552,6 +573,7 @@ impl App {
                     if let Some(jobs) = &self.writer.jobs {
                         let _ = jobs.send((t.id, p, tags::values(t)));
                         self.writer.left.push(t.id);
+                        self.writer.total += 1;
                     }
                 }
                 None => self.writer.failed.push(format!("{}: the file is not there now", t.file_name())),
@@ -569,6 +591,20 @@ impl App {
                 Err(e) => self.writer.failed.push(format!("{}: {e}", self.lib.tracks.get(&id).map_or("", |t| t.file_name()))),
             }
             self.unsaved = true;
+            if self.writer.left.is_empty() {
+                let n = std::mem::take(&mut self.writer.total);
+                if self.writer.failed.is_empty() {
+                    self.finished = Some((format!("Tags saved in {}", files(n)), Instant::now()));
+                }
+            }
+        }
+        if !self.writer.left.is_empty() {
+            self.ctx.request_repaint_after(Duration::from_millis(100));
+        } else if let Some((_, t)) = &self.finished {
+            match FINISHED_SHOWN.checked_sub(t.elapsed()) {
+                Some(rest) => self.ctx.request_repaint_after(rest),
+                None => self.finished = None,
+            }
         }
         if self.writer.left.is_empty() && !self.writer.failed.is_empty() && self.dialog.is_none() {
             let failed = std::mem::take(&mut self.writer.failed);
@@ -578,9 +614,15 @@ impl App {
         }
     }
 
-    /// How many files still wait for their tags.
-    pub fn writing(&self) -> usize {
-        self.writer.left.len()
+    /// What is being done to files, or was just finished, and how far it is, up to 1.
+    pub fn progress(&self) -> Option<(String, f32)> {
+        let w = &self.writer;
+        if w.left.is_empty() {
+            return self.finished.as_ref().map(|f| (f.0.clone(), 1.0));
+        }
+        let done = w.total.saturating_sub(w.left.len());
+        let text = if w.total == 1 { "Saving tags…".into() } else { format!("Saving tags — {} of {}", done + 1, w.total) };
+        Some((text, (done as f32 + w.part.load(Ordering::Relaxed) as f32 / 1000.0) / w.total.max(1) as f32))
     }
 
     /// Gives files the names from the tag editor, on the drive and in the library.
@@ -612,6 +654,10 @@ impl App {
         let moved = self.lib.renamed(&paths);
         self.move_art(moved);
         self.changed();
+        if !done.is_empty() {
+            let not = if errors.is_empty() { String::new() } else { format!(", {} not", errors.len()) };
+            self.finished = Some((format!("{} renamed{not}", files(done.len())), Instant::now()));
+        }
         if let Some(Dialog::Tags(form)) = &mut self.dialog {
             form.renamed(&done, errors, turn);
         }
@@ -1465,7 +1511,7 @@ impl App {
             Cmd::Accent(c) => {
                 self.lib.settings.accent = c;
                 paint::set_accent(&self.ctx, c);
-                self.unsaved = true;
+                (self.unsaved, self.save_now) = (true, true);
             }
             Cmd::Preferences => self.dialog = Some(Dialog::Preferences),
             Cmd::Untag(ids) => {
@@ -1631,7 +1677,7 @@ impl App {
 
     fn save(&mut self) {
         self.saved = Instant::now();
-        self.unsaved = false;
+        (self.unsaved, self.save_now) = (false, false);
         if let Err(e) = self.lib.save(&self.file) {
             eprintln!("{e}");
             self.unsaved = true;
@@ -1704,7 +1750,8 @@ impl eframe::App for App {
             }
         }
         self.keys();
-        if self.unsaved && self.saved.elapsed().as_secs() >= 5 {
+        let now = self.save_now && !self.save_failed && !ctx.input(|i| i.pointer.any_down());
+        if self.unsaved && (now || self.saved.elapsed().as_secs() >= 5) {
             self.save();
         }
         let wait = if self.player.is_playing() { 250 } else { 2000 };
@@ -1730,6 +1777,7 @@ impl eframe::App for App {
         self.draw(ui, &mut out);
         self.equalizer(&mut out);
         self.draw_dialog(&mut out);
+        self.draw_progress();
         if !out.is_empty() {
             self.ctx.request_repaint();
         }

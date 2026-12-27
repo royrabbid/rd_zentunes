@@ -169,6 +169,9 @@ and RD_Mtagger can read them.
 | AVI | The same, in the free space at the start of the file. Other programs do not know the season |
 | Other videos, such as VOB, WMV and MPEG | These have no place for tags, so they stay in the library |
 
+A small window with a progress bar shows how far the saving is, and tells you when tags
+are saved or files are renamed.
+
 Songs and MP4 videos are changed in a copy, which takes the place of the file only after
 its tags and sound were checked. If a file cannot be written, you are told, and its tags
 stay in the library. Pictures you choose for albums and seasons are kept in the library too.
