@@ -3,10 +3,11 @@ name = "rd_zentunes"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Offline music library and player for music kept on several drives"
+description = "Offline library and player for music and videos kept on several drives"
 
 [dependencies]
-eframe = "0.38"
+# "glow" draws with OpenGL, which libmpv can draw videos into.
+eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
 rodio = { version = "0.23", features = ["symphonia-aiff", "symphonia-alac"] }
 lofty = "0.26"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
@@ -15,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 plist = "1"
 walkdir = "2"
+libloading = "0.8"
 dirs = "7"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

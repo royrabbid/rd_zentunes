@@ -37,8 +37,20 @@ rm -f "$bin"
 cat > "$bin" <<EOF
 #!/bin/bash
 libs="\$(/sbin/ldconfig -p)"
-if [[ "\$libs" != *libasound.so.2* || "\$libs" != *libxkbcommon-x11.so.0* ]] && command -v apt-get >/dev/null; then
-    pkexec apt-get install -y libasound2-dev libxkbcommon-x11-0
+missing=()
+need() { [[ "\$libs" == *"\$1"* ]] || missing+=("\$2"); }
+if command -v apt-get >/dev/null; then
+    need libasound.so.2 libasound2-dev
+    need libxkbcommon-x11.so.0 libxkbcommon-x11-0
+    need libGL.so.1 libgl1
+    need libEGL.so.1 libegl1
+    for name in libmpv2 libmpv1; do # plays videos; the name depends on the release
+        if apt-cache policy "\$name" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+            need libmpv.so. "\$name"
+            break
+        fi
+    done
+    [ \${#missing[@]} = 0 ] || pkexec apt-get install -y "\${missing[@]}"
 fi
 exec "$app/rd_zentunes" "\$@"
 EOF
@@ -48,12 +60,12 @@ cat > "$desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=rd_zentunes
-Comment=Play the music on all your drives
+Comment=Play the music and videos on all your drives
 Exec="$bin"
 Icon=rd_zentunes
 Terminal=false
-Categories=AudioVideo;Audio;Player;
-Keywords=music;player;mp3;flac;library;playlist;
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=music;video;series;player;equalizer;mp3;flac;library;playlist;
 StartupWMClass=rd_zentunes
 EOF
 refresh

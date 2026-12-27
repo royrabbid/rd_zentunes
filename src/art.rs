@@ -64,8 +64,16 @@ fn load(cache: &Path, job: &Job) -> Option<(u32, u32, Vec<u8>)> {
         return Some((i.width(), i.height(), i.into_raw()));
     }
     let song = job.song.as_ref()?;
-    let picture = embedded(song).or_else(|| in_folder(song.parent()?))?;
-    let small = picture.thumbnail(SIZE, SIZE).to_rgb8();
+    let small = if crate::video::is_video(&song.to_string_lossy()) {
+        let picture = embedded(song).or_else(|| in_folder(song.parent()?, true));
+        picture.map(|p| p.thumbnail(SIZE, SIZE)).or_else(|| {
+            let (w, h, rgba) = crate::video::picture(song, SIZE)?;
+            Some(image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, rgba)?))
+        })?
+    } else {
+        embedded(song).or_else(|| in_folder(song.parent()?, false))?.thumbnail(SIZE, SIZE)
+    };
+    let small = small.to_rgb8();
     let _ = std::fs::create_dir_all(cache);
     let _ = small.save(&kept);
     let small = image::DynamicImage::ImageRgb8(small).to_rgba8();
@@ -79,7 +87,8 @@ fn embedded(song: &Path) -> Option<image::DynamicImage> {
     front.into_iter().chain(pictures()).find_map(|p| image::load_from_memory(p.data()).ok())
 }
 
-fn in_folder(dir: &Path) -> Option<image::DynamicImage> {
+/// `named_only`: only pictures whose name says they are a cover.
+fn in_folder(dir: &Path, named_only: bool) -> Option<image::DynamicImage> {
     let mut images = Vec::new();
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_lowercase();
@@ -89,10 +98,10 @@ fn in_folder(dir: &Path) -> Option<image::DynamicImage> {
     }
     images.sort();
     let stem = |n: &str| n.rsplit_once('.').map_or(String::new(), |p| p.0.to_string());
-    let named = ["cover", "folder", "front", "album"].iter().find_map(|w| images.iter().find(|(n, _)| stem(n) == *w));
+    let named = ["cover", "folder", "front", "album", "poster"].iter().find_map(|w| images.iter().find(|(n, _)| stem(n) == *w));
     // Otherwise only when there is no doubt: a folder of mixed songs can
     // hold covers of many albums.
     let full: Vec<_> = images.iter().filter(|(n, _)| !n.contains("small")).collect();
-    let pick = named.or_else(|| (full.len() == 1).then(|| full[0]))?;
+    let pick = named.or_else(|| (!named_only && full.len() == 1).then(|| full[0]))?;
     image::open(&pick.1).ok()
 }

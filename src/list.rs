@@ -42,6 +42,7 @@ fn value(app: &App, t: &Track, c: Col) -> String {
         Col::Plays => zero(t.plays),
         Col::Year => zero(t.year),
         Col::Track => if t.track_total > 0 { format!("{} of {}", t.track_no, t.track_total) } else { zero(t.track_no) },
+        Col::Disc => zero(t.disc),
         Col::Source => app.lib.source_name(t.source).into(),
         Col::AlbumArtist => t.album_artist.clone(),
         Col::Composer => t.composer.clone(),
@@ -90,16 +91,17 @@ impl App {
     fn empty(&self, ui: &mut Ui, out: &mut Vec<Cmd>) {
         let filtered = !self.search.is_empty() || self.filter.iter().any(Option::is_some);
         let (title, hint) = if filtered {
-            ("No songs match", "Try another search.")
+            ("Nothing matches", "Try another search.")
         } else if self.lib.sources.is_empty() {
-            ("Add your music", "Choose a folder or a whole drive. You can add as many as you like, and a drive that is not plugged in stays in the list, greyed out.")
+            ("Add your music and videos", "Choose a folder or a whole drive. You can add as many as you like, and a drive that is not plugged in stays in the list, greyed out.")
         } else if self.scanning().is_some() {
-            ("Looking for music…", "Songs appear here as they are found.")
+            ("Looking for music and videos…", "They appear here as they are found.")
         } else {
             match self.nav {
-                Nav::Playlist(_) => ("This playlist is empty", "Drag songs onto its name to add them."),
+                Nav::Playlist(_) => ("This playlist is empty", "Drag songs or videos onto its name to add them."),
                 Nav::Auto(_) => ("Nothing here yet", "This list fills itself as you add and play music."),
                 Nav::Source(id) if self.root(id).is_none() => ("Not connected", "Plug in or mount this drive, and its songs will be added."),
+                Nav::Videos => ("No videos yet", "Videos in your sources appear here: MP4, MKV, WebM, AVI, MOV, MPEG, WMV and more."),
                 _ => ("No songs here", "MP3, AAC, ALAC, FLAC, Ogg Vorbis, WAV and AIFF files are shown."),
             }
         };
@@ -125,7 +127,8 @@ impl App {
         let area = ui.max_rect();
         ui.allocate_rect(area, Sense::hover());
         let w = area.width() / 3.0;
-        for (i, (one, many)) in [("Genre", "Genres"), ("Artist", "Artists"), ("Album", "Albums")].into_iter().enumerate() {
+        let heads = if self.nav == Nav::Videos { [("Genre", "Genres"), ("Series", "Series"), ("Season", "Seasons")] } else { [("Genre", "Genres"), ("Artist", "Artists"), ("Album", "Albums")] };
+        for (i, (one, many)) in heads.into_iter().enumerate() {
             let r = Rect::from_min_size(area.min + vec2(w * i as f32, 0.0), vec2(w, area.height()));
             let head = Rect::from_min_size(r.min, vec2(w, HEAD));
             let p = ui.painter();
@@ -167,7 +170,7 @@ impl App {
         let area = ui.available_rect_before_wrap();
         let head = Rect::from_min_size(area.min, vec2(area.width(), HEAD));
         let left = if albums.is_some() { ART } else { 0.0 };
-        let width = left + NUMBER + self.lib.settings.columns.iter().map(|c| c.1).sum::<f32>();
+        let width = left + NUMBER + self.shown_columns().iter().map(|c| c.1).sum::<f32>();
         // Where each album starts, and the total height.
         let mut tops = Vec::new();
         let mut height = 0.0;
@@ -287,7 +290,7 @@ impl App {
         }
         let mut x = r.left() + NUMBER;
         let (mut tick, mut rate) = (Rect::NOTHING, Rect::NOTHING);
-        for (col, w) in &self.lib.settings.columns {
+        for (col, w) in self.shown_columns() {
             let mut c = Rect::from_min_size(pos2(x, r.top()), vec2(*w, ROW)).shrink2(vec2(5.0, 0.0));
             x += w;
             match col {
@@ -341,7 +344,7 @@ impl App {
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drag")));
             let tag = Rect::from_min_size(at + vec2(12.0, 8.0), vec2(if n == 1 { 180.0 } else { 70.0 }, 18.0));
             p.rect_filled(tag, 9.0, BLUE);
-            let label = if n == 1 { t.title.clone() } else { format!("{n} songs") };
+            let label = if n == 1 { t.title.clone() } else { format!("{n} items") };
             cell(&p, tag.shrink2(vec2(8.0, 0.0)), &label, font(11.5), Color32::WHITE, Align::Min);
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
@@ -360,6 +363,7 @@ impl App {
             item(ui, out, "Play Next", "", ready, Cmd::PlayNext(ids.clone()));
             ui.separator();
             item(ui, out, "Get Info", "", true, Cmd::Info(id));
+            item(ui, out, "Edit Tags…", "", true, Cmd::EditTags(ids.clone()));
             ui.menu_button("Rating", |ui| {
                 for n in 0..=5u8 {
                     let label = if n == 0 { "None".to_string() } else { "★".repeat(n.into()) };
@@ -395,7 +399,7 @@ impl App {
             out.push(Cmd::Sort(None));
         }
         x += NUMBER;
-        for (col, w) in &self.lib.settings.columns {
+        for (col, w) in self.shown_columns() {
             let h = Rect::from_min_size(pos2(x, r.top()), vec2(*w, HEAD));
             x += w;
             p.vline(h.left(), h.y_range(), Stroke::new(1.0, grey(28)));
@@ -407,7 +411,7 @@ impl App {
             if on.is_some() {
                 gradient(&p, h, 0.0, Color32::from_rgb(66, 102, 152), Color32::from_rgb(44, 72, 114));
             }
-            cell(&p, h.shrink2(vec2(6.0, 0.0)), col.label(), if on.is_some() { bold(11.5) } else { font(11.5) }, TEXT, Align::Min);
+            cell(&p, h.shrink2(vec2(6.0, 0.0)), self.col_label(*col), if on.is_some() { bold(11.5) } else { font(11.5) }, TEXT, Align::Min);
             if let Some((_, up)) = on {
                 let c = h.right_center() - vec2(10.0, 0.0);
                 let d = if up { 2.5 } else { -2.5 };

@@ -1,10 +1,11 @@
-//! Finds the songs in a source and reads their tags. Never writes to it.
+//! Finds the songs and videos in a source and reads their tags. Never writes to it.
 use crate::library::Track;
 use crate::sources::Source;
 use lofty::config::{ParseOptions, ParsingMode};
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::Tag;
+use crate::video;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +45,7 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
     let mut seen = HashSet::new();
     let mut unreadable = Vec::new();
     let mut batch = Vec::new();
+    let mut probe = video::Probe::default();
     let mut last = std::time::Instant::now();
     let walk = walkdir::WalkDir::new(root).follow_links(true).into_iter();
     for entry in walk.filter_entry(|e| e.depth() == 0 || wanted(&e.file_name().to_string_lossy())) {
@@ -60,7 +62,8 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
         };
         let path = entry.path();
         let is_song = path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)));
-        if !is_song || !entry.file_type().is_file() {
+        let is_video = !is_song && video::is_video(&entry.file_name().to_string_lossy());
+        if !(is_song || is_video) || !entry.file_type().is_file() {
             continue;
         }
         let Some(rel) = inner(path) else { continue };
@@ -70,7 +73,10 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
         };
         let mtime = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         if known.get(&rel) != Some(&(mtime, meta.len())) {
-            let mut t = read(path);
+            if is_video && !video::is_really_video(path) {
+                continue;
+            }
+            let mut t = if is_video { read_video(path, &rel, &mut probe) } else { read(path) };
             (t.path, t.mtime, t.size) = (rel.clone(), mtime, meta.len());
             batch.push(t);
         }
@@ -106,6 +112,19 @@ pub fn read(path: &Path) -> Track {
     }
     if t.title.is_empty() {
         t.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    }
+    t
+}
+
+/// Names of videos come from their file names: the titles inside video files
+/// are often advertising.
+fn read_video(path: &Path, rel: &str, probe: &mut video::Probe) -> Track {
+    let options = ParseOptions::new().read_cover_art(false);
+    let mut t = std::panic::catch_unwind(|| read_tags(path, options)).ok().flatten().unwrap_or_default();
+    t.path = rel.into();
+    t.guess_series();
+    if t.millis == 0 {
+        t.millis = probe.millis(path);
     }
     t
 }

@@ -35,17 +35,18 @@ pub fn clock(millis: u64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// "9,825 songs, 27.3 days, 66.4 GB"
-pub fn summary(songs: usize, millis: u64, bytes: u64) -> String {
+/// "9,825 songs, 27.3 days, 66.4 GB". `noun` is "song" or "video".
+pub fn summary(songs: usize, noun: &str, millis: u64, bytes: u64) -> String {
     let h = millis as f64 / 3_600_000.0;
     let time = if h >= 24.0 {
         format!("{:.1} days", h / 24.0)
     } else if h >= 1.0 {
         format!("{h:.1} hours")
     } else {
-        format!("{:.0} minutes", h * 60.0)
+        let m = (h * 60.0).round();
+        format!("{m} minute{}", if m == 1.0 { "" } else { "s" })
     };
-    format!("{} {}, {time}, {}", thousands(songs), if songs == 1 { "song" } else { "songs" }, size(bytes))
+    format!("{} {noun}{}, {time}, {}", thousands(songs), if songs == 1 { "" } else { "s" }, size(bytes))
 }
 
 pub fn thousands(n: usize) -> String {

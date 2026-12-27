@@ -1,4 +1,5 @@
 //! Playback, on its own thread so a slow or sleeping drive cannot freeze the window.
+use crate::eq::{Equalized, Shared};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -33,12 +34,12 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(volume: f32, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn new(volume: f32, eq: Arc<Shared>, wake: impl Fn() + Send + 'static) -> Self {
         let (tx, commands) = channel();
         let (event_tx, events) = channel();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
-        std::thread::spawn(move || run(&commands, &event_tx, &shared, volume, &wake));
+        std::thread::spawn(move || run(&commands, &event_tx, &shared, volume, &eq, &wake));
         Player { tx, events, state }
     }
 
@@ -99,7 +100,7 @@ fn open_device() -> Result<Device, String> {
     Ok(Device { sink, errors })
 }
 
-fn open_song(device: &mut Option<Device>, path: &Path, volume: f32) -> Result<rodio::Player, String> {
+fn open_song(device: &mut Option<Device>, path: &Path, volume: f32, eq: &Arc<Shared>) -> Result<rodio::Player, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let file = std::fs::File::open(path).map_err(|e| format!("“{name}” could not be opened: {e}"))?;
     let source = rodio::Decoder::try_from(file).map_err(|e| format!("“{name}” could not be played: {e}"))?;
@@ -108,11 +109,11 @@ fn open_song(device: &mut Option<Device>, path: &Path, volume: f32) -> Result<ro
     }
     let player = rodio::Player::connect_new(device.as_ref().unwrap().sink.mixer());
     player.set_volume(gain(volume));
-    player.append(source);
+    player.append(Equalized::new(source, eq.clone()));
     Ok(player)
 }
 
-fn run(commands: &Receiver<Cmd>, events: &Sender<Event>, state: &Mutex<State>, mut volume: f32, wake: &dyn Fn()) {
+fn run(commands: &Receiver<Cmd>, events: &Sender<Event>, state: &Mutex<State>, mut volume: f32, eq: &Arc<Shared>, wake: &dyn Fn()) {
     let mut device: Option<Device> = None;
     let mut song: Option<(PathBuf, rodio::Player)> = None;
     // When the position last moved, to notice a device that has died.
@@ -129,7 +130,7 @@ fn run(commands: &Receiver<Cmd>, events: &Sender<Event>, state: &Mutex<State>, m
             match c {
                 Cmd::Load(path) => {
                     song = None; // closes the previous file
-                    match open_song(&mut device, &path, volume) {
+                    match open_song(&mut device, &path, volume, eq) {
                         Ok(p) => song = Some((path, p)),
                         Err(e) => {
                             let _ = events.send(Event::Failed(e));
@@ -184,7 +185,7 @@ fn run(commands: &Receiver<Cmd>, events: &Sender<Event>, state: &Mutex<State>, m
             device = None;
             errors = 0;
             moved.1 = Instant::now();
-            match open_song(&mut device, &path, volume) {
+            match open_song(&mut device, &path, volume, eq) {
                 Ok(p) => {
                     let _ = p.try_seek(at);
                     song = Some((path, p));

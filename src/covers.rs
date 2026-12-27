@@ -13,13 +13,25 @@ pub fn fit(p: &Painter, t: &TextureHandle, area: Rect) {
     p.image(t.id(), Rect::from_center_size(area.center(), s * k), UV, Color32::WHITE);
 }
 
+/// The square middle of a picture, for videos and other wide ones.
+fn square(t: &TextureHandle) -> Rect {
+    let s = t.resolution_vec2();
+    let part = Vec2::splat(s.min_elem()) / s;
+    Rect::from_center_size(UV.center(), part)
+}
+
 /// An album cover, or a note when there is none. Faded when not connected.
 pub fn cover(app: &App, p: &Painter, r: Rect, key: &str, songs: &[u32], ready: bool) {
     match app.cover(key, songs) {
-        Some(t) => drop(p.image(t.id(), r, UV, Color32::from_white_alpha(if ready { 255 } else { 90 }))),
+        Some(t) => drop(p.image(t.id(), r, square(&t), Color32::from_white_alpha(if ready { 255 } else { 90 }))),
         None => {
             gradient(p, r, 0.0, grey(if ready { 78 } else { 46 }), grey(if ready { 54 } else { 38 }));
-            paint::note(p, r.center(), r.width() * 0.25, grey(if ready { 135 } else { 74 }));
+            let ink = grey(if ready { 135 } else { 74 });
+            if songs.first().is_some_and(|id| app.lib.tracks[id].is_video()) {
+                paint::film(p, r.center(), r.width() * 0.42, ink);
+            } else {
+                paint::note(p, r.center(), r.width() * 0.25, ink);
+            }
         }
     }
     p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_black_alpha(if ready { 90 } else { 40 })), egui::StrokeKind::Outside);
@@ -30,7 +42,7 @@ impl App {
         let albums = self.albums.clone();
         egui::Panel::top("size").frame(egui::Frame::NONE.fill(grey(46)).inner_margin(4.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{} albums", rd_zentunes::text::thousands(albums.len()))).color(grey(210)));
+                ui.label(egui::RichText::new(format!("{} {}", rd_zentunes::text::thousands(albums.len()), if self.nav == crate::app::Nav::Videos { "series and videos" } else { "albums" })).color(grey(210)));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let mut size = self.lib.settings.grid_size;
                     if ui.add(egui::Slider::new(&mut size, 90.0..=250.0).show_value(false)).on_hover_text("Cover size").changed() {
@@ -68,13 +80,15 @@ impl App {
                     let mut play = false;
                     if ready && ui.rect_contains_pointer(art) {
                         let c = art.center();
-                        let b = ui.interact(Rect::from_center_size(c, Vec2::splat(44.0)), Id::unique(("play", i)), Sense::click()).on_hover_text("Play this album");
+                        let b = ui.interact(Rect::from_center_size(c, Vec2::splat(44.0)), Id::unique(("play", i)), Sense::click()).on_hover_text("Play all of it");
                         p.circle_filled(c, 20.0, Color32::from_black_alpha(if b.hovered() { 210 } else { 140 }));
                         p.circle_stroke(c, 20.0, Stroke::new(1.5, Color32::WHITE));
                         paint::triangle(p, c + vec2(2.0, 0.0), 8.0, Color32::WHITE);
                         play = b.clicked();
                     }
-                    if play {
+                    // A video of its own has nothing more to show.
+                    let single = a.tracks.len() == 1 && self.lib.tracks[&a.tracks[0]].is_video();
+                    if play || (single && resp.double_clicked()) {
                         out.push(Cmd::PlayAll(a.tracks.clone()));
                     } else if resp.double_clicked() {
                         out.push(Cmd::OpenAlbum(Some(a.key.clone())));
@@ -196,6 +210,7 @@ impl Quad {
         const N: usize = 16;
         let mut back = Mesh::default();
         let mut front = picture.as_ref().map(|t| Mesh::with_texture(t.id()));
+        let part = picture.as_ref().map_or(UV, square);
         let shade = |k: f32| grey((f32::from(light) * k) as u8);
         for i in 0..=N {
             let t = i as f32 / N as f32;
@@ -206,7 +221,7 @@ impl Quad {
             for (y, v, color) in corners {
                 back.colored_vertex(pos2(x, y), if picture.is_some() { Color32::BLACK } else { color.gamma_multiply(1.0).lerp_to_gamma(Color32::BLACK, 0.55 - 0.25 * (1.0 - v)) });
                 if let Some(m) = &mut front {
-                    m.vertices.push(egui::epaint::Vertex { pos: pos2(x, y), uv: pos2(t, v), color });
+                    m.vertices.push(egui::epaint::Vertex { pos: pos2(x, y), uv: part.lerp_inside(vec2(t, v)), color });
                 }
             }
             if i > 0 {

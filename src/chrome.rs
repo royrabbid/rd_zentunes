@@ -2,6 +2,7 @@
 use crate::app::{App, Cmd, Dialog, Nav, Pick, Songs};
 use crate::paint::{self, bold, cell, etched, font, gradient, grey, LINE, OFFLINE, SIDEBAR, TEXT};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CursorIcon, Frame, Id, Panel, Rect, Sense, Stroke, StrokeKind, Ui};
+use rd_zentunes::eq::PRESETS;
 use rd_zentunes::library::{Auto, Col, Repeat, View};
 use rd_zentunes::text;
 
@@ -22,11 +23,15 @@ fn tick(ui: &mut Ui, out: &mut Vec<Cmd>, on: bool, label: &str, key: &str, cmd: 
 
 impl App {
     pub fn draw(&mut self, ui: &mut Ui, out: &mut Vec<Cmd>) {
+        if self.watching && self.fullscreen {
+            egui::CentralPanel::default().frame(Frame::NONE.fill(Color32::BLACK)).show(ui, |ui| self.stage(ui, out));
+            return;
+        }
         Panel::top("menu").frame(Frame::NONE.fill(grey(36)).inner_margin(vec2(4.0, 1.0))).show(ui, |ui| self.menus(ui, out));
         Panel::top("toolbar").frame(Frame::NONE).exact_size(62.0).show(ui, |ui| self.toolbar(ui, out));
         Panel::bottom("status").frame(Frame::NONE).exact_size(26.0).show(ui, |ui| self.status(ui, out));
         Panel::left("sidebar").frame(Frame::NONE.fill(SIDEBAR)).resizable(true).default_size(200.0).size_range(140.0..=360.0).show(ui, |ui| self.sidebar(ui, out));
-        egui::CentralPanel::default().frame(Frame::NONE.fill(paint::BACK)).show(ui, |ui| self.content(ui, out));
+        egui::CentralPanel::default().frame(Frame::NONE.fill(paint::BACK)).show(ui, |ui| if self.watching { self.stage(ui, out) } else { self.content(ui, out) });
     }
 
     fn menus(&self, ui: &mut Ui, out: &mut Vec<Cmd>) {
@@ -47,6 +52,7 @@ impl App {
                 item(ui, out, "Import Library XML…", "", !self.lib.tracks.is_empty(), Cmd::Pick(Pick::Xml));
                 ui.separator();
                 item(ui, out, "Get Info", "Ctrl+I", one.is_some(), Cmd::Info(one.unwrap_or(0)));
+                item(ui, out, "Edit Tags…", "Ctrl+T", one.is_some(), Cmd::EditTags(picked.clone()));
                 item(ui, out, "Show in File Manager", "Ctrl+R", one.is_some(), Cmd::Reveal(one.unwrap_or(0)));
                 ui.separator();
                 item(ui, out, "Exit", "Ctrl+Q", true, Cmd::Quit);
@@ -64,6 +70,11 @@ impl App {
                 ui.separator();
                 tick(ui, out, s.browser, "Column Browser", "Ctrl+B", Cmd::ToggleBrowser);
                 tick(ui, out, s.artwork, "Artwork", "Ctrl+G", Cmd::ToggleArtwork);
+                tick(ui, out, self.show_eq, "Equalizer", "Ctrl+E", Cmd::ToggleEq);
+                ui.separator();
+                let video = self.player.screen().is_some();
+                item(ui, out, "Show Video", "", video && !self.watching, Cmd::Watch(true));
+                item(ui, out, "Full Screen Video", "F", video, Cmd::Fullscreen(true));
                 ui.separator();
                 ui.menu_button("Columns", |ui| self.column_menu(ui, out));
             });
@@ -90,7 +101,7 @@ impl App {
 
     pub fn column_menu(&self, ui: &mut Ui, out: &mut Vec<Cmd>) {
         for c in Col::ALL.into_iter().filter(|c| *c != Col::Name) {
-            tick(ui, out, self.lib.settings.columns.iter().any(|x| x.0 == c), c.label(), "", Cmd::ToggleCol(c));
+            tick(ui, out, self.shown_columns().iter().any(|x| x.0 == c), self.col_label(c), "", Cmd::ToggleCol(c));
         }
     }
 
@@ -128,10 +139,20 @@ impl App {
         }
         self.volume(ui, Rect::from_center_size(pos2(r.left() + 188.0, y), vec2(76.0, 20.0)), out);
 
+        let b = Rect::from_center_size(pos2(r.left() + 270.0, y), vec2(32.0, 24.0));
+        let eq = ui.interact(b, Id::unique("equalizer button"), Sense::click()).on_hover_text("Equalizer (Ctrl+E)");
+        let (up, low) = if self.show_eq { (30, 46) } else if eq.hovered() { (118, 86) } else { (98, 68) };
+        gradient(&p, b, 4.0, grey(up), grey(low));
+        p.rect_stroke(b, 4.0, Stroke::new(1.0, grey(20)), StrokeKind::Middle);
+        crate::mixer::icon(&p, b.center(), if self.lib.settings.eq.on { paint::BLUE } else { grey(215) });
+        if eq.clicked() {
+            out.push(Cmd::ToggleEq);
+        }
+
         let right = r.right() - 14.0;
         let search = Rect::from_min_max(pos2(right - 170.0, y - 11.0), pos2(right, y + 11.0));
         let views = Rect::from_min_max(pos2(search.left() - 16.0 - 4.0 * 28.0, y - 11.0), pos2(search.left() - 16.0, y + 11.0));
-        let (from, to) = (r.left() + 262.0, views.left() - 24.0);
+        let (from, to) = (r.left() + 304.0, views.left() - 24.0);
         let width = (r.width() * 0.44).min(to - from);
         let mid = r.center().x.clamp(from + width / 2.0, to - width / 2.0);
         self.display(ui, Rect::from_center_size(pos2(mid, y), vec2(width, 50.0)), out);
@@ -218,23 +239,10 @@ impl App {
             return;
         };
         cell(&p, line(3.0, 26.0), &t.title, bold(12.5), ink, Align::Center);
-        let by = [&t.artist, &t.album].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" — ");
-        cell(&p, line(18.0, 26.0), &by, font(11.5), ink, Align::Center);
+        cell(&p, line(18.0, 26.0), &t.about(), font(11.5), ink, Align::Center);
 
         let bar = Rect::from_min_max(pos2(r.left() + 52.0, r.bottom() - 13.5), pos2(r.right() - 52.0, r.bottom() - 6.5));
-        let resp = ui.interact(bar.expand(4.0), Id::unique("scrub"), Sense::click_and_drag());
-        let at = |x: f32| ((x - bar.left()) / bar.width()).clamp(0.0, 1.0);
-        if let (true, Some(x)) = (resp.clicked(), resp.interact_pointer_pos()) {
-            self.scrub.set(None);
-            out.push(Cmd::Seek(at(x.x)));
-        } else if let (true, Some(x)) = (resp.is_pointer_button_down_on(), resp.interact_pointer_pos()) {
-            self.scrub.set(Some(at(x.x)));
-        } else if let Some(s) = self.scrub.take() {
-            out.push(Cmd::Seek(s));
-        }
-        let now = self.player.position().as_millis() as u64;
-        let part = self.scrub.get().unwrap_or(if t.millis > 0 { (now as f32 / t.millis as f32).min(1.0) } else { 0.0 });
-        let shown = if self.scrub.get().is_some() { (t.millis as f32 * part) as u64 } else { now };
+        let (part, shown) = self.scrubber(ui, bar.expand(4.0), bar, "scrub", t.millis, out);
         p.rect_stroke(bar, 1.0, Stroke::new(1.0, ink), StrokeKind::Middle);
         p.rect_filled(Rect::from_min_max(bar.min + vec2(1.5, 1.5), pos2(bar.left() + 1.5 + (bar.width() - 3.0) * part, bar.bottom() - 1.5)), 0.0, Color32::from_rgb(112, 130, 98));
         let k = pos2(bar.left() + bar.width() * part, bar.center().y);
@@ -245,14 +253,14 @@ impl App {
         let go = Rect::from_center_size(r.right_top() + vec2(-14.0, 14.0), vec2(16.0, 16.0));
         p.circle_filled(go.center(), 6.5, Color32::from_rgb(112, 130, 98));
         paint::triangle(&p, go.center() + vec2(0.5, 0.0), 3.2, Color32::from_rgb(22, 26, 22));
-        if ui.interact(go, Id::unique("go"), Sense::click()).on_hover_text("Show the current song").clicked() {
+        if ui.interact(go, Id::unique("go"), Sense::click()).on_hover_text("Show it in the list").clicked() {
             out.push(Cmd::ShowCurrent);
         }
     }
 
     pub fn scanning(&self) -> Option<String> {
         let (id, s) = self.scans.iter().min_by_key(|s| s.0)?;
-        Some(format!("Looking through {} — {} songs so far", self.lib.source_name(*id), text::thousands(s.files)))
+        Some(format!("Looking through {} — {} files so far", self.lib.source_name(*id), text::thousands(s.files)))
     }
 
     // ---- Sidebar
@@ -267,7 +275,8 @@ impl App {
             ui.add_space(4.0);
             header(ui, "LIBRARY");
             self.entry(ui, Nav::All, "Music", out);
-            if header(ui, "SOURCES").on_hover_text("Folders and drives with your music").clicked() {
+            self.entry(ui, Nav::Videos, "Videos", out);
+            if header(ui, "SOURCES").on_hover_text("Folders and drives with your music and videos").clicked() {
                 out.push(Cmd::Pick(Pick::Source));
             }
             for s in &self.lib.sources {
@@ -324,6 +333,7 @@ impl App {
         let tone = if on || !connected { ink } else { grey(168) };
         match nav {
             Nav::All => paint::note(p, icon, 9.0, tone),
+            Nav::Videos => paint::film(p, icon, 13.0, tone),
             Nav::Source(_) => paint::drive(p, icon, tone, connected),
             Nav::Auto(_) => paint::gear(p, icon, tone),
             Nav::Playlist(_) => paint::lines(p, icon, tone),
@@ -375,6 +385,9 @@ impl App {
         cell(p, title, if self.playing.is_some() { "Now Playing" } else { "Selected Item" }, font(11.5), grey(195), Align::Center);
         let area = Rect::from_min_max(title.left_bottom(), r.max);
         p.rect_filled(area, 0.0, grey(24));
+        if self.player.screen().is_some() && !self.watching {
+            return self.small_stage(ui, area, out);
+        }
         match shown.and_then(|t| self.cover(&t.album_key(), &[t.id])) {
             Some(t) => crate::covers::fit(p, &t, area),
             None => cell(p, area, if shown.is_some() { "No artwork" } else { "Nothing selected" }, font(12.0), grey(120), Align::Center),
@@ -470,9 +483,37 @@ impl App {
                 Dialog::Info(id) => {
                     close = self.info(ui, *id, out);
                 }
+                Dialog::Tags(form) => close = form.show(ui, out),
+                Dialog::SavePreset(name) => {
+                    title(ui, "Save this curve as a preset");
+                    let edit = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    if !edit.has_focus() && !edit.lost_focus() {
+                        edit.request_focus();
+                    }
+                    let built_in = PRESETS.iter().any(|p| p.0.eq_ignore_ascii_case(name.trim()));
+                    if built_in {
+                        ui.label("That is a built-in preset. Choose another name to add yours to the list.");
+                    }
+                    let file = !name.trim().is_empty() && ui.button("Save to a File…").on_hover_text("To keep it elsewhere or use it on another computer").clicked();
+                    if file {
+                        self.preset_name = name.trim().into();
+                        out.push(Cmd::Pick(Pick::StorePreset));
+                        close = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                        let ok = !built_in && !name.trim().is_empty();
+                        if (ui.add_enabled(ok, egui::Button::new("   Save   ")).clicked() || enter) && ok {
+                            let mut eq = self.lib.settings.eq.clone();
+                            eq.keep(eq.now(name.trim()));
+                            out.push(Cmd::Eq(eq));
+                            close = true;
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                }
                 Dialog::About => {
                     title(ui, &format!("rd_zentunes {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("Your music, from all your drives. No store, no accounts, and it never connects to the Internet.");
+                    ui.label("Your music and videos, from all your drives. No store, no accounts, and it never connects to the Internet.");
                     ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| close = ui.button("   OK   ").clicked() || enter);
                 }
             }
@@ -503,16 +544,18 @@ impl App {
         let zero = |n: u32| if n == 0 { String::new() } else { n.to_string() };
         let track = if t.track_total > 0 { format!("{} of {}", t.track_no, t.track_total) } else { zero(t.track_no) };
         let state = if t.missing { " (file not found)" } else if self.available(t) { "" } else { " (not connected)" };
+        let video = t.is_video();
+        let label = |song: &'static str, other: &'static str| if video { other } else { song };
         egui::Grid::new("info").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
             for (k, v) in [
                 ("Album Artist", t.album_artist.clone()),
                 ("Composer", t.composer.clone()),
                 ("Genre", t.genre.clone()),
                 ("Year", zero(t.year)),
-                ("Track", track),
-                ("Disc", zero(t.disc)),
+                (label("Track", "Episode"), track),
+                (label("Disc", "Season"), zero(t.disc)),
                 ("Time", text::clock(t.millis)),
-                ("Kind", format!("{}, {} kbps, {:.1} kHz", t.kind(), t.bitrate, f64::from(t.sample_rate) / 1000.0)),
+                ("Kind", if video { t.kind() } else { format!("{}, {} kbps, {:.1} kHz", t.kind(), t.bitrate, f64::from(t.sample_rate) / 1000.0) }),
                 ("Size", text::size(t.size)),
                 ("Plays", t.plays.to_string()),
                 ("Last Played", text::date(t.last_played)),
@@ -530,6 +573,10 @@ impl App {
         let mut close = false;
         ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
             close = ui.button("   OK   ").clicked();
+            if ui.button("Edit Tags…").clicked() {
+                out.push(Cmd::EditTags(vec![id]));
+                close = true;
+            }
             if ui.add_enabled(self.available(t), egui::Button::new("Show in File Manager")).clicked() {
                 out.push(Cmd::Reveal(id));
             }

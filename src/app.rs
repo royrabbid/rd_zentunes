@@ -1,9 +1,12 @@
 //! Application state, and the commands that change it.
 use crate::paint;
+use crate::stage::{Deck, Screen};
+use crate::tagger::Form;
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use rd_zentunes::art::{self, Cover, Loader};
-use rd_zentunes::library::{self, Album, Auto, Col, Library, Playlist, Repeat, Track, View};
-use rd_zentunes::player::{Event, Player};
+use rd_zentunes::eq::{self, Eq, Preset};
+use rd_zentunes::library::{self, Album, Auto, Col, Library, Playlist, Repeat, Tags, Track, View};
+use rd_zentunes::player::Event;
 use rd_zentunes::queue::Queue;
 use rd_zentunes::sources::{self, Source};
 use rd_zentunes::text::{self, fold};
@@ -18,7 +21,9 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nav {
+    /// All music.
     All,
+    Videos,
     Source(u32),
     Auto(Auto),
     Playlist(u32),
@@ -31,6 +36,9 @@ pub enum Pick {
     Xml,
     M3u,
     Export(u32),
+    /// An equalizer preset, from a file and to one.
+    LoadPreset,
+    StorePreset,
 }
 
 #[derive(Clone, Debug)]
@@ -70,7 +78,19 @@ pub enum Cmd {
     Rate(Vec<u32>, u8),
     Check(Vec<u32>, bool),
     Info(u32),
+    EditTags(Vec<u32>),
+    Tag(Vec<u32>, Tags),
+    /// Back to the tags in the files.
+    Untag(Vec<u32>),
     Reveal(u32),
+    /// Shows the playing video large, or the list.
+    Watch(bool),
+    Fullscreen(bool),
+    /// Next subtitles ("sub") or sound track ("audio").
+    Cycle(&'static str),
+    Eq(Eq),
+    ToggleEq,
+    SavePreset,
     ToggleBrowser,
     ToggleArtwork,
     GridSize(f32),
@@ -83,6 +103,9 @@ pub enum Dialog {
     Confirm(String, String, &'static str, Cmd),
     Rename(Nav, String),
     Info(u32),
+    Tags(Box<Form>),
+    /// The name for an equalizer preset.
+    SavePreset(String),
     About,
 }
 
@@ -118,7 +141,18 @@ pub struct App {
     pub ctx: egui::Context,
     file: PathBuf,
     pub lib: Library,
-    pub player: Player,
+    pub player: Deck,
+    pub eq: Arc<eq::Shared>,
+    /// When the equalizer last changed for the video player, and if it has to.
+    eq_sent: (Instant, bool),
+    pub show_eq: bool,
+    /// The name typed for a preset that goes to a file.
+    pub preset_name: String,
+    pub screen: Option<Screen>,
+    /// The video is shown large, instead of the list.
+    pub watching: bool,
+    pub fullscreen: bool,
+    awake: Instant,
     pub queue: Queue,
     pub playing: Option<u32>,
     failures: u32,
@@ -147,7 +181,8 @@ pub struct App {
     pub selection: HashSet<u32>,
     pub cursor: usize,
     pub scroll_to: Cell<Option<usize>>,
-    pub scrub: Cell<Option<f32>>,
+    /// Which bar is being dragged, and to where.
+    pub scrub: Cell<Option<(&'static str, f32)>>,
     pub flow: Cell<f32>,
     pub flow_target: Cell<usize>,
     pub focus_search: bool,
@@ -160,7 +195,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(cc: &eframe::CreationContext) -> Self {
+        let ctx = &cc.egui_ctx;
         paint::setup(ctx);
         let file = library::data_dir().join("library.json");
         let mut dialog = None;
@@ -187,8 +223,17 @@ impl App {
             pending: HashSet::new(),
             none: HashSet::new(),
         };
+        let eq = eq::Shared::new(&lib.settings.eq);
         let mut app = App {
-            player: Player::new(lib.settings.volume, wake(ctx)),
+            player: Deck::new(cc, lib.settings.volume, eq.clone()),
+            eq,
+            eq_sent: (Instant::now(), true),
+            show_eq: false,
+            preset_name: String::new(),
+            screen: None,
+            watching: false,
+            fullscreen: false,
+            awake: Instant::now(),
             ctx: ctx.clone(),
             file,
             lib,
@@ -382,15 +427,31 @@ impl App {
     pub fn sort_shown(&self) -> Option<(Col, bool)> {
         match self.nav {
             Nav::All | Nav::Source(_) => Some(self.lib.settings.sort),
+            Nav::Videos => Some(self.lib.settings.video_sort),
             _ => self.list_sort,
         }
+    }
+
+    pub fn shown_columns(&self) -> &Vec<(Col, f32)> {
+        let s = &self.lib.settings;
+        if self.nav == Nav::Videos { &s.video_columns } else { &s.columns }
+    }
+
+    fn columns_mut(&mut self) -> &mut Vec<(Col, f32)> {
+        let s = &mut self.lib.settings;
+        if self.nav == Nav::Videos { &mut s.video_columns } else { &mut s.columns }
+    }
+
+    pub fn col_label(&self, c: Col) -> &'static str {
+        if self.nav == Nav::Videos { c.video_label() } else { c.label() }
     }
 
     fn refresh(&mut self) {
         self.stale = false;
         let lib = &self.lib;
         let mut ids: Vec<u32> = match self.nav {
-            Nav::All => lib.tracks.values().filter(|t| !t.missing).map(|t| t.id).collect(),
+            Nav::All => lib.tracks.values().filter(|t| !t.missing && !t.is_video()).map(|t| t.id).collect(),
+            Nav::Videos => lib.tracks.values().filter(|t| !t.missing && t.is_video()).map(|t| t.id).collect(),
             Nav::Source(s) => lib.tracks.values().filter(|t| t.source == s && !t.missing).map(|t| t.id).collect(),
             Nav::Auto(a) => lib.auto(a),
             Nav::Playlist(p) => lib.playlists.iter().find(|x| x.id == p).map(|p| p.tracks.clone()).unwrap_or_default(),
@@ -399,8 +460,12 @@ impl App {
         let words: Vec<String> = fold(&self.search).split_whitespace().map(str::to_string).collect();
         ids.retain(|id| lib.tracks[id].matches(&words));
         if lib.settings.browser && lib.settings.view == View::List {
+            let videos = self.nav == Nav::Videos;
+            // For videos: genre, series and season.
             let field = |t: &Track, i: usize| match i {
                 0 => t.genre.clone(),
+                1 if videos => t.album.clone(),
+                2 if videos => if t.disc > 0 { format!("Season {}", t.disc) } else { String::new() },
                 1 => if t.album_artist.is_empty() { t.artist.clone() } else { t.album_artist.clone() },
                 _ => t.album.clone(),
             };
@@ -418,7 +483,7 @@ impl App {
                     _ => self.filter[i] = None,
                 }
                 let mut names: Vec<String> = names.into_values().collect();
-                names.sort_by_cached_key(|n| text::sort_key(n));
+                names.sort_by_cached_key(|n| (if videos && i == 2 { n.len() } else { 0 }, text::sort_key(n)));
                 self.columns[i] = names;
             }
         }
@@ -437,8 +502,10 @@ impl App {
             }
             ids = albums.iter().flat_map(|a| a.tracks.iter().copied()).collect();
         }
+        let videos = ids.iter().filter(|id| lib.tracks[id].is_video()).count();
+        let noun = if videos == 0 { "song" } else if videos == ids.len() { "video" } else { "item" };
         let (ms, bytes) = ids.iter().fold((0, 0), |(m, b), id| (m + lib.tracks[id].millis, b + lib.tracks[id].size));
-        self.summary = text::summary(ids.len(), ms, bytes);
+        self.summary = text::summary(ids.len(), noun, ms, bytes);
         let shown: HashSet<u32> = ids.iter().copied().collect();
         self.selection.retain(|id| shown.contains(id));
         self.cursor = self.cursor.min(ids.len().saturating_sub(1));
@@ -513,10 +580,38 @@ impl App {
     // ---- Playing
 
     fn play(&mut self, id: u32) {
-        let Some(path) = self.lib.tracks.get(&id).filter(|t| !t.missing).and_then(|t| self.path(t)) else { return };
-        self.player.play(path);
+        let Some(t) = self.lib.tracks.get(&id).filter(|t| !t.missing) else { return };
+        let (Some(path), video) = (self.path(t), t.is_video()) else { return };
+        // A video that starts shows itself, unless another one was playing small.
+        let small = self.player.screen().is_some() && !self.watching;
+        self.player.play(path, video);
+        self.watching = video && !small;
+        if !video {
+            self.set_fullscreen(false);
+        }
         self.playing = Some(id);
         self.scrub.set(None);
+    }
+
+    /// Connected, and something here can play it.
+    fn playable(&self, t: &Track) -> bool {
+        self.available(t) && (self.player.video.is_some() || !t.is_video())
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        if self.fullscreen != on {
+            self.fullscreen = on;
+            self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+        }
+    }
+
+    /// Nothing plays any more.
+    fn halt(&mut self) {
+        self.player.stop();
+        self.playing = None;
+        self.watching = false;
+        self.scrub.set(None);
+        self.set_fullscreen(false);
     }
 
     fn play_from(&mut self, items: Vec<u32>, first: usize) {
@@ -531,24 +626,28 @@ impl App {
             self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.title), why));
             return;
         }
+        if !self.playable(t) {
+            let why = "Videos are played by libmpv, and it is not installed.\n\nClose the app and open it again with run.sh, which installs it. Or install the package yourself: libmpv1 or libmpv2 on Ubuntu, mpv-libs on Fedora, mpv on Arch.";
+            self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.title), why.into()));
+            return;
+        }
         self.failures = 0;
         self.queue.start(items, first, self.lib.settings.shuffle);
         if let Some(id) = self.queue.current() {
             self.play(id);
+            // Asked for by hand, so show it large.
+            self.watching = self.player.screen().is_some();
         }
     }
 
     fn advance(&mut self, ended: bool) {
         let mut queue = std::mem::take(&mut self.queue);
         let s = &self.lib.settings;
-        let next = queue.next(ended, s.repeat, s.shuffle, |id| self.lib.tracks.get(&id).is_some_and(|t| self.available(t) && !t.unchecked));
+        let next = queue.next(ended, s.repeat, s.shuffle, |id| self.lib.tracks.get(&id).is_some_and(|t| self.playable(t) && !t.unchecked));
         self.queue = queue;
         match next {
             Some(id) => self.play(id),
-            None => {
-                self.player.stop();
-                self.playing = None;
-            }
+            None => self.halt(),
         }
     }
 
@@ -564,7 +663,15 @@ impl App {
     }
 
     fn poll_player(&mut self) {
-        while let Ok(e) = self.player.events.try_recv() {
+        if let (Some(id), Some(v)) = (self.playing, self.player.screen()) {
+            // Its length, if the scanner could not find it.
+            let ms = v.length().as_millis() as u64;
+            if ms > 0 && let Some(t) = self.lib.tracks.get_mut(&id).filter(|t| t.millis == 0) {
+                t.millis = ms;
+                self.changed();
+            }
+        }
+        while let Some(e) = self.player.event() {
             let Some(id) = self.playing else { continue };
             match e {
                 Event::Finished => {
@@ -584,8 +691,7 @@ impl App {
                     self.doubt_source(id);
                     self.failures += 1;
                     if self.failures > 5 || e.starts_with("No sound device") {
-                        self.player.stop();
-                        self.playing = None;
+                        self.halt();
                         self.dialog = Some(Dialog::Message("Playing has stopped".into(), e));
                     } else {
                         eprintln!("{e}");
@@ -603,14 +709,17 @@ impl App {
         let ctx = self.ctx.clone();
         let name = match what {
             Pick::Export(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("Playlist".into(), |p| p.name.replace('/', "-")),
+            Pick::StorePreset => self.preset_name.replace('/', "-"),
             _ => String::new(),
         };
         std::thread::spawn(move || {
             let d = rfd::FileDialog::new();
             let path = match what {
-                Pick::Source | Pick::Relocate(_) => d.set_title("Choose a music folder or drive").pick_folder(),
+                Pick::Source | Pick::Relocate(_) => d.set_title("Choose a folder or drive with music or videos").pick_folder(),
                 Pick::Xml => d.set_title("Import Library").add_filter("Library XML", &["xml"]).pick_file(),
                 Pick::M3u => d.set_title("Import Playlist").add_filter("Playlists", &["m3u", "m3u8"]).pick_file(),
+                Pick::LoadPreset => d.set_title("Load Equalizer Preset").add_filter("Equalizer presets", &["json"]).pick_file(),
+                Pick::StorePreset => d.set_title("Save Equalizer Preset").add_filter("Equalizer presets", &["json"]).set_file_name(format!("{name}.json")).save_file(),
                 Pick::Export(_) => d.set_title("Export Playlist").set_file_name(format!("{name}.m3u8")).save_file(),
             };
             if let Some(p) = path {
@@ -622,6 +731,14 @@ impl App {
 
     fn picked(&mut self, what: Pick, path: PathBuf) {
         let message = match what {
+            Pick::LoadPreset => Preset::read(&path).map(|p| {
+                let mut eq = self.lib.settings.eq.clone();
+                eq.keep(p);
+                eq.on = true;
+                self.run(Cmd::Eq(eq));
+                None
+            }),
+            Pick::StorePreset => self.lib.settings.eq.now(&self.preset_name).write(&path).map(|()| None),
             Pick::Source => return self.add_source(path),
             Pick::Relocate(id) => return self.relocate(id, path),
             Pick::Xml => import::library_xml(&mut self.lib, &path).map(|r| {
@@ -650,7 +767,7 @@ impl App {
             Cmd::Pick(p) => self.pick(p),
             Cmd::AskRemoveSource(id) => {
                 let n = self.lib.tracks.values().filter(|t| t.source == id).count();
-                let text = format!("Its {} songs leave your library and playlists, with their ratings and play counts.\n\nThe music files are not deleted.", text::thousands(n));
+                let text = format!("Its {} songs and videos leave your library and playlists, with their ratings, play counts and tags.\n\nThe files are not deleted.", text::thousands(n));
                 self.dialog = Some(Dialog::Confirm(format!("Remove “{}”?", self.lib.source_name(id)), text, "Remove", Cmd::RemoveSource(id)));
             }
             Cmd::RemoveSource(id) => {
@@ -658,8 +775,7 @@ impl App {
                 self.watches.remove(&id);
                 self.lib.remove_source(id);
                 if self.playing.is_some_and(|p| !self.lib.tracks.contains_key(&p)) {
-                    self.player.stop();
-                    self.playing = None;
+                    self.halt();
                 }
                 if self.nav == Nav::Source(id) {
                     self.nav = Nav::All;
@@ -730,10 +846,12 @@ impl App {
             }
             Cmd::Go(n) => {
                 self.nav = n;
+                self.watching = false;
                 self.search.clear();
                 self.reset_view();
             }
             Cmd::View(v) => {
+                self.watching = false;
                 self.lib.settings.view = v;
                 self.open_album = None;
                 self.changed();
@@ -754,6 +872,8 @@ impl App {
             Cmd::Sort(col) => {
                 let next = |now: Option<(Col, bool)>, c: Col| (c, now.is_none_or(|n| n.0 != c || !n.1));
                 match (self.nav, col) {
+                    (Nav::Videos, Some(c)) => self.lib.settings.video_sort = next(Some(self.lib.settings.video_sort), c),
+                    (Nav::Videos, None) => {}
                     (Nav::All | Nav::Source(_), Some(c)) => self.lib.settings.sort = next(Some(self.lib.settings.sort), c),
                     (Nav::All | Nav::Source(_), None) => {}
                     (_, c) => self.list_sort = c.map(|c| next(self.list_sort, c)),
@@ -761,7 +881,7 @@ impl App {
                 self.changed();
             }
             Cmd::ToggleCol(c) => {
-                let cols = &mut self.lib.settings.columns;
+                let cols = self.columns_mut();
                 match cols.iter().position(|x| x.0 == c) {
                     Some(i) => drop(cols.remove(i)),
                     None => cols.push((c, c.default_width())),
@@ -769,7 +889,7 @@ impl App {
                 self.unsaved = true;
             }
             Cmd::Width(c, w) => {
-                if let Some(x) = self.lib.settings.columns.iter_mut().find(|x| x.0 == c) {
+                if let Some(x) = self.columns_mut().iter_mut().find(|x| x.0 == c) {
                     x.1 = w.clamp(30.0, 900.0);
                     self.unsaved = true;
                 }
@@ -806,7 +926,7 @@ impl App {
             Cmd::SelectAll => self.selection = self.rows.iter().copied().collect(),
             Cmd::PlayAt(row) => self.play_from(self.rows.to_vec(), row),
             Cmd::PlayAll(ids) => {
-                let first = ids.iter().position(|id| self.lib.tracks.get(id).is_some_and(|t| self.available(t) && !t.unchecked)).unwrap_or(0);
+                let first = ids.iter().position(|id| self.lib.tracks.get(id).is_some_and(|t| self.playable(t) && !t.unchecked)).unwrap_or(0);
                 self.play_from(ids, first);
             }
             Cmd::PlayNext(ids) => {
@@ -836,7 +956,7 @@ impl App {
                     return;
                 }
                 let mut queue = std::mem::take(&mut self.queue);
-                let back = if self.player.position().as_secs() >= 3 { None } else { queue.previous(|id| self.lib.tracks.get(&id).is_some_and(|t| self.available(t) && !t.unchecked)) };
+                let back = if self.player.position().as_secs() >= 3 { None } else { queue.previous(|id| self.lib.tracks.get(&id).is_some_and(|t| self.playable(t) && !t.unchecked)) };
                 self.queue = queue;
                 match back {
                     Some(id) => self.play(id),
@@ -869,8 +989,11 @@ impl App {
             }
             Cmd::ShowCurrent => {
                 let Some(id) = self.playing else { return };
+                self.watching = false;
+                self.set_fullscreen(false);
                 if !self.rows.contains(&id) {
-                    self.run(Cmd::Go(Nav::All));
+                    let video = self.lib.tracks.get(&id).is_some_and(Track::is_video);
+                    self.run(Cmd::Go(if video { Nav::Videos } else { Nav::All }));
                     self.refresh();
                 }
                 if let Some(row) = self.rows.iter().position(|r| *r == id) {
@@ -894,6 +1017,46 @@ impl App {
                 self.unsaved = true;
             }
             Cmd::Info(id) => self.dialog = Some(Dialog::Info(id)),
+            Cmd::EditTags(ids) => {
+                self.ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("tags open")));
+                self.dialog = Form::new(self, ids).map(|f| Dialog::Tags(Box::new(f)));
+            }
+            Cmd::Tag(ids, tags) => {
+                self.lib.tag(&ids, &tags);
+                self.art.get_mut().none.clear();
+                self.changed();
+            }
+            Cmd::Untag(ids) => {
+                self.lib.untag(&ids);
+                self.changed();
+                let sources: HashSet<u32> = ids.iter().filter_map(|id| self.lib.tracks.get(id)).map(|t| t.source).collect();
+                sources.into_iter().for_each(|s| self.rescan(s));
+            }
+            Cmd::Watch(on) => {
+                self.watching = on && self.player.screen().is_some();
+                if !on {
+                    self.set_fullscreen(false);
+                }
+            }
+            Cmd::Fullscreen(on) => {
+                if self.player.screen().is_some() {
+                    self.watching = true;
+                    self.set_fullscreen(on);
+                }
+            }
+            Cmd::Cycle(what) => {
+                if let Some(v) = self.player.screen() {
+                    v.cycle(what);
+                }
+            }
+            Cmd::Eq(eq) => {
+                self.eq.set(&eq);
+                self.lib.settings.eq = eq;
+                self.eq_sent.1 = true;
+                self.unsaved = true;
+            }
+            Cmd::ToggleEq => self.show_eq ^= true,
+            Cmd::SavePreset => self.dialog = Some(Dialog::SavePreset(self.lib.settings.eq.preset.clone())),
             Cmd::Reveal(id) => {
                 if let Some(p) = self.lib.tracks.get(&id).and_then(|t| self.path(t)) {
                     reveal(p);
@@ -925,7 +1088,8 @@ impl App {
         let ctx = self.ctx.clone();
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let mut cmds = Vec::new();
-        let one = self.selected().first().copied();
+        let picked = self.selected();
+        let one = picked.first().copied();
         for (m, k, cmd) in [
             (c, Key::O, Some(Cmd::Pick(Pick::Source))),
             (c, Key::N, Some(Cmd::NewPlaylist(Vec::new()))),
@@ -933,6 +1097,8 @@ impl App {
             (c, Key::G, Some(Cmd::ToggleArtwork)),
             (c, Key::L, Some(Cmd::ShowCurrent)),
             (c, Key::I, one.map(Cmd::Info)),
+            (c, Key::T, one.map(|_| Cmd::EditTags(picked))),
+            (c, Key::E, Some(Cmd::ToggleEq)),
             (c, Key::R, one.map(Cmd::Reveal)),
             (c, Key::Q, Some(Cmd::Quit)),
             (n, Key::F5, Some(Cmd::Rescan(None))),
@@ -946,6 +1112,27 @@ impl App {
         }
         if !self.ctx.text_edit_focused() {
             let v = self.lib.settings.volume;
+            if self.watching && let Some(t) = self.playing.and_then(|id| self.lib.tracks.get(&id)) {
+                let (now, all) = (self.player.position().as_secs_f32(), (t.millis as f32 / 1000.0).max(1.0));
+                for (k, cmd) in [
+                    (Key::F, Cmd::Fullscreen(!self.fullscreen)),
+                    (Key::F11, Cmd::Fullscreen(!self.fullscreen)),
+                    (Key::Escape, if self.fullscreen { Cmd::Fullscreen(false) } else { Cmd::Watch(false) }),
+                    (Key::ArrowRight, Cmd::Seek((now + 10.0) / all)),
+                    (Key::ArrowLeft, Cmd::Seek((now - 10.0) / all)),
+                    (Key::ArrowUp, Cmd::Volume(v + 0.05)),
+                    (Key::ArrowDown, Cmd::Volume(v - 0.05)),
+                    (Key::S, Cmd::Cycle("sub")),
+                    (Key::A, Cmd::Cycle("audio")),
+                    (Key::Space, Cmd::PlayPause),
+                ] {
+                    if hit(n, k) {
+                        cmds.push(cmd);
+                    }
+                }
+                // The list behind the video must not react.
+                ctx.input_mut(|i| [Key::Enter, Key::Delete, Key::PageDown, Key::PageUp, Key::Home, Key::End].map(|k| i.consume_key(n, k)));
+            }
             for (m, k, cmd) in [
                 (c, Key::A, Cmd::SelectAll),
                 (c, Key::ArrowRight, Cmd::Next),
@@ -989,6 +1176,15 @@ impl App {
     }
 }
 
+/// Keeps the screen from locking during a video.
+fn keep_awake() {
+    std::thread::spawn(|| {
+        let _ = std::process::Command::new("dbus-send")
+            .args(["--session", "--dest=org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.SimulateUserActivity"])
+            .status();
+    });
+}
+
 /// Shows the file in the file manager, or its folder if that is not possible.
 fn reveal(path: PathBuf) {
     std::thread::spawn(move || {
@@ -1010,6 +1206,17 @@ impl eframe::App for App {
         self.poll_scans();
         self.poll_art();
         self.poll_player();
+        // Not on every step of a drag: the video player gets these one by one.
+        if self.eq_sent.1 && self.eq_sent.0.elapsed().as_millis() > 60 {
+            self.eq_sent = (Instant::now(), false);
+            self.player.set_eq(&self.lib.settings.eq);
+        } else if self.eq_sent.1 {
+            ctx.request_repaint_after(Duration::from_millis(70));
+        }
+        if self.player.screen().is_some() && self.player.is_playing() && self.awake.elapsed().as_secs() > 40 {
+            self.awake = Instant::now();
+            keep_awake();
+        }
         while let Ok((what, path)) = self.pick_rx.try_recv() {
             self.picked(what, path);
         }
@@ -1026,7 +1233,15 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(wait));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.player.screen().is_some() {
+            if self.screen.is_none() {
+                self.screen = Screen::new(frame);
+            }
+            if let (Some(s), Some(v)) = (&mut self.screen, self.player.screen()) {
+                s.update(v);
+            }
+        }
         if self.stale {
             self.refresh();
         }
@@ -1035,6 +1250,7 @@ impl eframe::App for App {
         }
         let mut out = Vec::new();
         self.draw(ui, &mut out);
+        self.equalizer(&mut out);
         self.draw_dialog(&mut out);
         if !out.is_empty() {
             self.ctx.request_repaint();
@@ -1044,17 +1260,19 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         for s in self.scans.values() {
             s.stop.store(true, Ordering::Relaxed);
         }
         self.player.stop();
+        self.player.video = None; // while the window still exists
         self.save();
     }
 }
 
 impl App {
     pub fn searched(&mut self) {
+        self.watching = false;
         self.stale = true;
         self.scroll_to.set(Some(0));
     }

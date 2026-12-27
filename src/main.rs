@@ -3,7 +3,10 @@ mod app;
 mod chrome;
 mod covers;
 mod list;
+mod mixer;
 mod paint;
+mod stage;
+mod tagger;
 
 use eframe::egui;
 use rd_zentunes::library;
@@ -29,5 +32,5 @@ fn main() -> eframe::Result {
             .with_min_inner_size([860.0, 480.0]),
         ..Default::default()
     };
-    eframe::run_native("rd_zentunes", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)))))
+    eframe::run_native("rd_zentunes", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }

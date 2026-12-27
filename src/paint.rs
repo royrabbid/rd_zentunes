@@ -139,6 +139,18 @@ pub fn note(p: &Painter, c: Pos2, s: f32, color: Color32) {
     poly(p, vec![l + vec2(-0.07, -0.65) * s, r + vec2(0.07, -0.87) * s, r + vec2(0.07, -0.5) * s, l + vec2(-0.07, -0.28) * s], color);
 }
 
+/// A strip of film, `w` wide.
+pub fn film(p: &Painter, c: Pos2, w: f32, color: Color32) {
+    let r = Rect::from_center_size(c, vec2(w, w * 0.78));
+    p.rect_stroke(r, w * 0.08, Stroke::new((w * 0.08).max(1.2), color), egui::StrokeKind::Inside);
+    for side in [-1.0, 1.0] {
+        for i in -1..=1 {
+            p.rect_filled(Rect::from_center_size(c + vec2(side * w * 0.34, i as f32 * w * 0.2), vec2(w, w) * 0.1), 0.0, color);
+        }
+    }
+    triangle(p, c + vec2(w * 0.02, 0.0), w * 0.16, color);
+}
+
 pub fn drive(p: &Painter, c: Pos2, color: Color32, connected: bool) {
     let r = Rect::from_center_size(c, vec2(14.0, 9.0));
     if connected {
