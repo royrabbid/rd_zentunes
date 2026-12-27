@@ -20,6 +20,16 @@ fn square(t: &TextureHandle) -> Rect {
     Rect::from_center_size(UV.center(), part)
 }
 
+/// The round button on the picture of an album or season.
+pub fn play_button(ui: &Ui, c: Pos2, id: Id) -> egui::Response {
+    let b = ui.interact(Rect::from_center_size(c, Vec2::splat(44.0)), id, Sense::click()).on_hover_text("Play all of it");
+    let p = ui.painter();
+    p.circle_filled(c, 20.0, Color32::from_black_alpha(if b.hovered() { 210 } else { 140 }));
+    p.circle_stroke(c, 20.0, Stroke::new(1.5, Color32::WHITE));
+    paint::triangle(p, c + vec2(2.0, 0.0), 8.0, Color32::WHITE);
+    b
+}
+
 /// An album cover, or a note when there is none. Faded when not connected.
 pub fn cover(app: &App, p: &Painter, r: Rect, key: &str, songs: &[u32], ready: bool) {
     match app.cover(key, songs) {
@@ -81,11 +91,7 @@ impl App {
                     let mut resp = resp;
                     let mut play = false;
                     if ready && ui.rect_contains_pointer(art) {
-                        let c = art.center();
-                        let b = ui.interact(Rect::from_center_size(c, Vec2::splat(44.0)), Id::unique(("play", i)), Sense::click()).on_hover_text("Play all of it");
-                        p.circle_filled(c, 20.0, Color32::from_black_alpha(if b.hovered() { 210 } else { 140 }));
-                        p.circle_stroke(c, 20.0, Stroke::new(1.5, Color32::WHITE));
-                        paint::triangle(p, c + vec2(2.0, 0.0), 8.0, Color32::WHITE);
+                        let b = play_button(ui, art.center(), Id::unique(("play", i)));
                         play = b.clicked();
                         // The button covers the tile: the menu has to open from it too.
                         resp = resp.union(b);

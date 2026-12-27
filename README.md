@@ -89,6 +89,9 @@ counts and playlists. The next episode follows by itself.
   subtitles and `A` the sound track. Right-click the picture for a menu.
 - The usual view is a grid of pictures, one for each season, album or single video.
   Double-click a season to see its episodes, or choose **as List** or **as Album List**.
+- In a list, point at a row and click the triangle in front of it to play or pause it. The
+  pictures in **as Album List** have a button that plays the whole season or album. Music
+  has both too.
 - Lists that hold only videos have columns for the series, season and episode.
 - Videos and music each keep their own view. When you add artwork to a season, the videos
   change to **as Album List**: each season with its picture and its episodes beside it.

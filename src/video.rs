@@ -30,6 +30,16 @@ pub fn is_really_video(path: &Path) -> bool {
     read.is_ok() && ((b[0] == 0x47 && b[188] == 0x47) || (b[4] == 0x47 && b[196] == 0x47))
 }
 
+/// Whether a file has nothing but zeros, as when copying it was cut off: its
+/// size is right, but what was in it never got there.
+pub fn is_blank(path: &Path) -> bool {
+    use std::os::unix::fs::FileExt;
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    let size = f.metadata().map_or(0, |m| m.len());
+    let mut b = [0u8; 4096];
+    [0, size / 4, size / 2, size / 4 * 3, size.saturating_sub(4096)].iter().all(|at| f.read_at(&mut b, *at).is_ok_and(|n| b[..n].iter().all(|x| *x == 0)))
+}
+
 // ---- The library
 
 type Handle = *mut c_void;
@@ -508,6 +518,14 @@ mod tests {
         let mut b = vec![0u8; 400];
         (b[0], b[188]) = (0x47, 0x47);
         std::fs::write(&file, b).unwrap();
-        assert!(is_really_video(&file));
+        assert!(is_really_video(&file) && !is_blank(&file));
+        for blank in [vec![0u8; 50_000], vec![0; 10], vec![]] {
+            std::fs::write(&file, blank).unwrap();
+            assert!(is_blank(&file));
+        }
+        let mut b = vec![0u8; 50_000];
+        b[49_999] = 1;
+        std::fs::write(&file, b).unwrap();
+        assert!(!is_blank(&file));
     }
 }

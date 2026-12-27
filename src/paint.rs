@@ -169,6 +169,13 @@ pub fn triangle(p: &Painter, c: Pos2, s: f32, color: Color32) {
     poly(p, v, color);
 }
 
+/// Two bars, `s` high to each side.
+pub fn pause(p: &Painter, c: Pos2, s: f32, color: Color32) {
+    for x in [-0.45, 0.45] {
+        p.rect_filled(Rect::from_center_size(c + vec2(x * s, 0.0), vec2(s * 0.52, s * 1.75)), 0.5, color);
+    }
+}
+
 pub fn note(p: &Painter, c: Pos2, s: f32, color: Color32) {
     let w = Stroke::new(s * 0.16, color);
     let (l, r) = (c + vec2(-0.30, 0.0) * s, c + vec2(0.5, 0.0) * s);

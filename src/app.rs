@@ -1030,6 +1030,11 @@ impl App {
             self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.name()), why.into()));
             return;
         }
+        if self.path(t).is_some_and(|p| video::is_blank(&p)) {
+            let why = format!("There is nothing in this file but zeros. It was probably not copied or downloaded completely, so it has to be copied again:\n{}", t.path);
+            self.dialog = Some(Dialog::Message(format!("“{}” is empty", t.name()), why));
+            return;
+        }
         self.failures = 0;
         self.queue.start(items, first, self.lib.settings.shuffle);
         if let Some(id) = self.queue.current() {

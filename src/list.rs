@@ -284,8 +284,14 @@ impl App {
         cell(ui.painter(), line(0.0), &a.title, bold(11.5), ink(false, ready), Align::Min);
         cell(ui.painter(), line(1.0), &a.artist, font(11.5), if ready { grey(165) } else { paint::OFFLINE }, Align::Min);
         cell(ui.painter(), line(if a.artist.is_empty() { 1.0 } else { 2.0 }), &a.note, font(11.5), if ready { grey(140) } else { paint::OFFLINE }, Align::Min);
-        let resp = ui.interact(art.with_max_y(art.bottom() + 45.0).intersect(r), Id::unique(("block", first)), Sense::click());
-        if resp.double_clicked() {
+        let mut resp = ui.interact(art.with_max_y(art.bottom() + 45.0).intersect(r), Id::unique(("block", first)), Sense::click());
+        let mut play = false;
+        if ready && ui.rect_contains_pointer(art) {
+            let b = crate::covers::play_button(ui, art.center(), Id::unique(("play block", first)));
+            play = b.clicked();
+            resp = resp.union(b);
+        }
+        if play || resp.double_clicked() {
             out.push(Cmd::PlayAll(a.tracks.clone()));
         } else if resp.clicked() {
             out.push(Cmd::Select(a.tracks.clone()));
@@ -306,7 +312,14 @@ impl App {
     fn row(&self, ui: &mut Ui, index: usize, id: u32, r: Rect, stripe: usize, out: &mut Vec<Cmd>) {
         let t = &self.lib.tracks[&id];
         let (on, ready) = (self.selection.contains(&id), self.available(t));
-        let resp = ui.interact(r, Id::unique(("song", index)), Sense::click_and_drag());
+        let mut resp = ui.interact(r, Id::unique(("song", index)), Sense::click_and_drag());
+        // A play button takes the place of the number under the mouse.
+        let pointed = ui.rect_contains_pointer(r);
+        let current = self.playing == Some(id);
+        let button = (ready && pointed).then(|| {
+            let tip = if current && self.player.is_playing() { "Pause" } else { "Play" };
+            ui.interact(Rect::from_min_size(r.min, vec2(NUMBER, ROW)), Id::unique(("play song", index)), Sense::click()).on_hover_text(tip)
+        });
         let p = ui.painter();
         if on {
             paint::selection(p, r);
@@ -315,7 +328,15 @@ impl App {
         }
         let color = ink(on, ready);
         let number = Rect::from_min_size(r.min, vec2(NUMBER - 10.0, ROW));
-        if self.playing == Some(id) {
+        if let Some(b) = &button {
+            let c = number.right_center() - vec2(6.0, 0.0);
+            let tone = if on || b.hovered() { Color32::WHITE } else { accent() };
+            if current && self.player.is_playing() {
+                paint::pause(p, c, 6.0, tone);
+            } else {
+                paint::triangle(p, c, 5.5, tone);
+            }
+        } else if current {
             paint::speaker(p, number.right_center() - vec2(6.0, 0.0), if self.player.is_playing() { 2 } else { 0 }, if on { Color32::WHITE } else { accent() });
         } else if t.missing {
             cell(p, number, "!", bold(12.0), color, Align::Max);
@@ -330,7 +351,7 @@ impl App {
             match col {
                 Col::Rating => {
                     rate = c;
-                    stars(&p.with_clip_rect(c.intersect(p.clip_rect())), c, t.rating, on || resp.hovered(), color);
+                    stars(&p.with_clip_rect(c.intersect(p.clip_rect())), c, t.rating, on || pointed, color);
                     continue;
                 }
                 Col::Name => {
@@ -345,7 +366,18 @@ impl App {
                 }
                 _ => {}
             }
-            cell(p, c, &value(self, t, *col), if self.playing == Some(id) { bold(12.0) } else { font(12.0) }, color, if col.right_aligned() { Align::Max } else { Align::Min });
+            cell(p, c, &value(self, t, *col), if current { bold(12.0) } else { font(12.0) }, color, if col.right_aligned() { Align::Max } else { Align::Min });
+        }
+        if let Some(b) = button {
+            if b.clicked() {
+                // The second click of a double click does not pause it again.
+                if !b.double_clicked() {
+                    out.push(if current { Cmd::PlayPause } else { Cmd::PlayAt(index) });
+                }
+                return;
+            }
+            // The button covers the row: the menu has to open from it too.
+            resp = resp.union(b);
         }
         self.row_events(ui, &resp, index, t, tick, rate, on, out);
     }
