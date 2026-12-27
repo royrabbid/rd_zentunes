@@ -52,7 +52,12 @@ It rebuilds only what changed. If you added the app to your launcher, also run
 ## Sources
 
 A source is a folder or a whole drive with music or videos in it. Add as many as you like
-with **Add Source…**, `Ctrl+O`, or by dropping a folder on the window.
+with **Add Source…**, `Ctrl+O`, by right-clicking and
+choosing **Add Folder to Library…**, or by dropping a folder on the window.
+
+To add single songs or videos without the rest of their folder, right-click and choose
+**Add Files to Library…**, or drop them on the window. Their folder is then listed as a
+source that holds only those files.
 
 - A source that is not connected is greyed out, and so are its songs. They stay in
   the library and in playlists, and are skipped when playing.
@@ -79,6 +84,13 @@ counts and playlists. The next episode follows by itself.
   subtitles and `A` the sound track. Right-click the picture for a menu.
 - The usual view is a grid of pictures, one for each series, album or single video.
   Double-click a series to see its episodes, or choose **as List** or **as Album List**.
+
+## Removing
+
+Right-click songs or videos and choose **Remove from Library…**, or press `Delete`.
+**The files are never deleted from your drive**: the items only leave the library and
+your playlists, and later scans do not add them again. They are listed under **Removed**
+in the sidebar, where a right-click puts them back.
 
 ## Tags
 
@@ -120,7 +132,8 @@ even if the music has moved to another drive.
 
 ## Files
 
-- `~/.local/share/rd_zentunes/library.json`: library, playlists and settings.
+- `~/.local/share/rd_zentunes/library.json`: library, playlists and
+  settings, and under `sources` the folders and drives your media is loaded from.
 - `~/.cache/rd_zentunes/covers`: small copies of covers and pictures from videos. Safe to delete.
 
 ## Code

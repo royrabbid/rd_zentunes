@@ -47,7 +47,7 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
     let mut batch = Vec::new();
     let mut probe = video::Probe::default();
     let mut last = std::time::Instant::now();
-    let walk = walkdir::WalkDir::new(root).follow_links(true).into_iter();
+    let walk = walkdir::WalkDir::new(root).follow_links(true).max_depth(if source.only.is_some() { 1 } else { usize::MAX }).into_iter();
     for entry in walk.filter_entry(|e| e.depth() == 0 || wanted(&e.file_name().to_string_lossy())) {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -67,6 +67,9 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
             continue;
         }
         let Some(rel) = inner(path) else { continue };
+        if source.only.as_ref().is_some_and(|o| !o.contains(&rel)) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else {
             unreadable.push(rel);
             continue;

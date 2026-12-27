@@ -1,7 +1,7 @@
 //! Songs, playlists and settings, kept in one JSON file.
 use crate::eq::Eq;
 use crate::series;
-use crate::sources::Source;
+use crate::sources::{Source, Volume};
 use crate::text::{fold, now, sort_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -38,6 +38,9 @@ pub struct Track {
     pub unchecked: bool,
     /// Tagged by hand: reading the file again does not change its tags.
     pub tagged: bool,
+    /// Taken out of the library by the user. Remembered, so that a scan does
+    /// not add it again; its file is left alone.
+    pub removed: bool,
     /// The source is there but the file is not.
     pub missing: bool,
 }
@@ -78,6 +81,7 @@ impl Track {
     fn inherit(&mut self, old: &Track) {
         (self.id, self.added, self.last_played, self.plays) = (old.id, old.added, old.last_played, old.plays);
         (self.rating, self.unchecked, self.tagged) = (old.rating, old.unchecked, old.tagged);
+        self.removed = old.removed;
         if old.tagged {
             let o = old.clone();
             (self.title, self.artist, self.album_artist) = (o.title, o.artist, o.album_artist);
@@ -369,6 +373,43 @@ impl Library {
         self.source(id).map_or("", |s| s.name.as_str())
     }
 
+    /// Adds one file. Returns the source it now belongs to, which then needs a
+    /// scan: the one that covers its folder, or one with only chosen files.
+    pub fn add_file(&mut self, folder: &Path, volume: Option<Volume>, name: &str) -> u32 {
+        let way = |s: &Source| s.way_to(folder, volume.as_ref());
+        let whole = self.sources.iter().filter(|s| s.only.is_none()).find_map(|s| Some((s.id, way(s)?)));
+        let found = whole.or_else(|| self.sources.iter().filter(|s| s.only.is_some()).find_map(|s| way(s).filter(String::is_empty).map(|w| (s.id, w))));
+        let Some((id, way)) = found else {
+            let id = self.new_id();
+            let label = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+            self.sources.push(Source { id, name: label, root: folder.into(), volume, only: Some(vec![name.into()]) });
+            return id;
+        };
+        if let Some(only) = self.sources.iter_mut().find(|s| s.id == id).and_then(|s| s.only.as_mut()).filter(|o| !o.iter().any(|f| f == name)) {
+            only.push(name.into());
+        }
+        // Adding something that was removed puts it back.
+        let path = if way.is_empty() { name.to_string() } else { format!("{way}/{name}") };
+        self.tracks.values_mut().filter(|t| t.source == id && t.path == path).for_each(|t| t.removed = false);
+        id
+    }
+
+    /// Moves the files added one by one from inside a new source into it, with
+    /// their ratings, tags and playlists. Returns the sources that this ends.
+    pub fn absorb(&mut self, into: &Source) -> Vec<u32> {
+        let small: Vec<(u32, String)> = self.sources.iter().filter(|s| s.only.is_some() && s.id != into.id).filter_map(|s| Some((s.id, s.way_from(&into.root, into.volume.as_ref())?))).collect();
+        for (id, way) in &small {
+            for t in self.tracks.values_mut().filter(|t| t.source == *id) {
+                t.source = into.id;
+                if !way.is_empty() {
+                    t.path = format!("{way}/{}", t.path);
+                }
+            }
+        }
+        self.sources.retain(|s| !small.iter().any(|x| x.0 == s.id));
+        small.into_iter().map(|s| s.0).collect()
+    }
+
     /// Forgets a source, its songs, and their places in playlists.
     pub fn remove_source(&mut self, id: u32) {
         self.sources.retain(|s| s.id != id);
@@ -484,9 +525,30 @@ impl Library {
         }
     }
 
+    /// Takes songs and videos out of the library and its playlists. Never
+    /// touches their files.
+    pub fn remove(&mut self, ids: &[u32]) {
+        for id in ids {
+            if let Some(t) = self.tracks.get_mut(id) {
+                t.removed = true;
+            }
+        }
+        for p in &mut self.playlists {
+            p.tracks.retain(|t| !ids.contains(t));
+        }
+    }
+
+    pub fn put_back(&mut self, ids: &[u32]) {
+        for id in ids {
+            if let Some(t) = self.tracks.get_mut(id) {
+                t.removed = false;
+            }
+        }
+    }
+
     pub fn auto(&self, a: Auto) -> Vec<u32> {
         let recent = now() - 14 * 86400;
-        let mut v: Vec<&Track> = self.tracks.values().filter(|t| !t.missing).filter(|t| match a {
+        let mut v: Vec<&Track> = self.tracks.values().filter(|t| !t.missing && !t.removed).filter(|t| match a {
             Auto::RecentlyAdded => t.added > recent,
             Auto::MostPlayed => t.plays > 0,
         }).collect();

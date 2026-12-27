@@ -77,6 +77,7 @@ impl App {
                     let text = |n: f32| Rect::from_min_size(art.left_bottom() + vec2(0.0, 5.0 + 14.0 * n), vec2(size, 14.0));
                     cell(p, text(0.0), &a.title, bold(11.5), grey(if ready { 240 } else { 120 }), Align::Min);
                     cell(p, text(1.0), &a.artist, font(11.5), grey(if ready { 170 } else { 100 }), Align::Min);
+                    let mut resp = resp;
                     let mut play = false;
                     if ready && ui.rect_contains_pointer(art) {
                         let c = art.center();
@@ -85,6 +86,8 @@ impl App {
                         p.circle_stroke(c, 20.0, Stroke::new(1.5, Color32::WHITE));
                         paint::triangle(p, c + vec2(2.0, 0.0), 8.0, Color32::WHITE);
                         play = b.clicked();
+                        // The button covers the tile: the menu has to open from it too.
+                        resp = resp.union(b);
                     }
                     // A video of its own has nothing more to show.
                     let single = a.tracks.len() == 1 && self.lib.tracks[&a.tracks[0]].is_video();
@@ -95,6 +98,14 @@ impl App {
                     } else if resp.clicked() {
                         out.push(Cmd::Select(a.tracks.clone()));
                     }
+                    // Several tiles can be chosen before the menu is opened.
+                    if resp.secondary_clicked() && !on {
+                        out.push(Cmd::Select(a.tracks.clone()));
+                    }
+                    resp.context_menu(|ui| {
+                        let ids = if on { self.selected() } else { a.tracks.clone() };
+                        self.menu(ui, &ids, Cmd::PlayAll(ids.clone()), out);
+                    });
                 }
             }
         });

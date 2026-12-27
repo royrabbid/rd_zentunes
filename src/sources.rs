@@ -25,6 +25,9 @@ pub struct Source {
     /// Where the folder was the last time it was connected.
     pub root: PathBuf,
     pub volume: Option<Volume>,
+    /// Only these files of the folder, for files added one by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +109,14 @@ pub fn volume_of(path: &Path) -> Option<Volume> {
     volume_in(path, &mounts())
 }
 
+fn way(from: &Path, from_volume: Option<&Volume>, to: &Path, to_volume: Option<&Volume>) -> Option<String> {
+    let rest = match (from_volume, to_volume) {
+        (Some(a), Some(b)) => (a.key == b.key).then(|| below(&b.inner, &a.inner)).flatten()?.to_string(),
+        _ => to.strip_prefix(from).ok()?.to_str()?.to_string(),
+    };
+    Some(rest.trim_matches('/').to_string())
+}
+
 impl Source {
     /// The source's folder now, or None when it is not connected.
     /// This touches the disk, and can hang on a dead network drive.
@@ -117,6 +128,17 @@ impl Source {
         // Prefer the usual path when the drive is mounted more than once.
         let usual = found.iter().filter(|p| **p == self.root);
         usual.chain(&found).find(|p| std::fs::read_dir(p).is_ok()).cloned()
+    }
+
+    /// The way from this source's folder down to another one: "" when they are
+    /// the same, "a/b" for one inside it, or None.
+    pub fn way_to(&self, folder: &Path, volume: Option<&Volume>) -> Option<String> {
+        way(&self.root, self.volume.as_ref(), folder, volume)
+    }
+
+    /// The way from another folder down to this source's.
+    pub fn way_from(&self, folder: &Path, volume: Option<&Volume>) -> Option<String> {
+        way(folder, volume, &self.root, self.volume.as_ref())
     }
 
     /// Whether one of the two folders is inside the other.
@@ -192,7 +214,10 @@ mod tests {
     #[test]
     fn overlap() {
         let v = |i: &str| Volume { key: "uuid:USB".into(), inner: i.into() };
-        let s = Source { id: 1, name: "x".into(), root: "/a/music".into(), volume: Some(v("/music")) };
+        let s = Source { id: 1, name: "x".into(), root: "/a/music".into(), volume: Some(v("/music")), only: None };
+        assert_eq!(s.way_to(Path::new("/z"), Some(&v("/music/rock/a"))).as_deref(), Some("rock/a"));
+        assert_eq!(s.way_from(Path::new("/z"), Some(&v("/"))).as_deref(), Some("music"));
+        assert_eq!(s.way_to(Path::new("/z"), Some(&v("/music2"))), None);
         assert!(s.overlaps(Path::new("/z"), Some(&v("/music/rock"))));
         assert!(s.overlaps(Path::new("/z"), Some(&v("/"))));
         assert!(!s.overlaps(Path::new("/z"), Some(&v("/music2"))));

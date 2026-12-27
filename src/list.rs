@@ -30,6 +30,11 @@ pub fn rating_at(r: Rect, x: f32, now: u8) -> u8 {
     if n == now { n - n.min(1) } else { n }
 }
 
+pub fn add_item(ui: &mut Ui, out: &mut Vec<Cmd>) {
+    item(ui, out, "Add Files to Library…", "", true, Cmd::Pick(crate::app::Pick::Files));
+    item(ui, out, "Add Folder to Library…", "", true, Cmd::Pick(crate::app::Pick::Source));
+}
+
 fn value(app: &App, t: &Track, c: Col) -> String {
     let zero = |n: u32| if n == 0 { String::new() } else { n.to_string() };
     match c {
@@ -56,6 +61,8 @@ fn value(app: &App, t: &Track, c: Col) -> String {
 
 impl App {
     pub fn content(&self, ui: &mut Ui, out: &mut Vec<Cmd>) {
+        // Empty space. What is drawn over it comes first.
+        ui.interact(ui.max_rect(), Id::unique("empty space"), Sense::click()).context_menu(|ui| add_item(ui, out));
         if self.rows.is_empty() {
             return self.empty(ui, out);
         }
@@ -260,6 +267,10 @@ impl App {
         } else if resp.clicked() {
             out.push(Cmd::Select(a.tracks.clone()));
         }
+        if resp.secondary_clicked() {
+            out.push(Cmd::Select(a.tracks.clone()));
+        }
+        resp.context_menu(|ui| self.menu(ui, &a.tracks, Cmd::PlayAll(a.tracks.clone()), out));
         for (i, id) in a.tracks.iter().enumerate() {
             let row = Rect::from_min_size(r.min + vec2(ART, i as f32 * ROW), vec2(r.width() - ART, ROW));
             if row.bottom() - top >= view.top() && row.top() - top <= view.bottom() {
@@ -356,35 +367,48 @@ impl App {
                 out.push(Cmd::MoveTo(s.0.clone(), index));
             }
         }
-        resp.context_menu(|ui| {
-            let ids = group();
-            let ready = self.available(t);
-            item(ui, out, "Play", "", ready, Cmd::PlayAt(index));
-            item(ui, out, "Play Next", "", ready, Cmd::PlayNext(ids.clone()));
-            ui.separator();
-            item(ui, out, "Get Info", "", true, Cmd::Info(id));
-            item(ui, out, "Edit Tags…", "", true, Cmd::EditTags(ids.clone()));
-            ui.menu_button("Rating", |ui| {
-                for n in 0..=5u8 {
-                    let label = if n == 0 { "None".to_string() } else { "★".repeat(n.into()) };
-                    item(ui, out, &label, "", true, Cmd::Rate(ids.clone(), n));
-                }
-            });
-            ui.menu_button("Add to Playlist", |ui| {
-                item(ui, out, "New Playlist", "", true, Cmd::NewPlaylist(ids.clone()));
-                if !self.lib.playlists.is_empty() {
-                    ui.separator();
-                }
-                for l in &self.lib.playlists {
-                    item(ui, out, &l.name, "", true, Cmd::AddTo(l.id, ids.clone()));
-                }
-            });
-            ui.separator();
-            item(ui, out, "Show in File Manager", "", ready, Cmd::Reveal(id));
-            if matches!(self.nav, Nav::Playlist(_)) {
-                item(ui, out, "Remove from Playlist", "", true, Cmd::RemoveFromPlaylist);
+        resp.context_menu(|ui| self.menu(ui, &group(), Cmd::PlayAt(index), out));
+    }
+
+    /// The right-click menu for songs and videos, in a list or as a tile.
+    pub fn menu(&self, ui: &mut Ui, ids: &[u32], play: Cmd, out: &mut Vec<Cmd>) {
+        let Some(&first) = ids.first() else { return };
+        let ready = ids.iter().any(|id| self.available(&self.lib.tracks[id]));
+        let ids = ids.to_vec();
+        if self.nav == Nav::Removed {
+            item(ui, out, "Put Back in Library", "", true, Cmd::PutBack(ids));
+            item(ui, out, "Show in File Manager", "", ready, Cmd::Reveal(first));
+            return;
+        }
+        item(ui, out, "Play", "", ready, play);
+        item(ui, out, "Play Next", "", ready, Cmd::PlayNext(ids.clone()));
+        ui.separator();
+        item(ui, out, "Get Info", "", true, Cmd::Info(first));
+        item(ui, out, "Edit Tags…", "", true, Cmd::EditTags(ids.clone()));
+        ui.menu_button("Rating", |ui| {
+            for n in 0..=5u8 {
+                let label = if n == 0 { "None".to_string() } else { "★".repeat(n.into()) };
+                item(ui, out, &label, "", true, Cmd::Rate(ids.clone(), n));
             }
         });
+        ui.menu_button("Add to Playlist", |ui| {
+            item(ui, out, "New Playlist", "", true, Cmd::NewPlaylist(ids.clone()));
+            if !self.lib.playlists.is_empty() {
+                ui.separator();
+            }
+            for l in &self.lib.playlists {
+                item(ui, out, &l.name, "", true, Cmd::AddTo(l.id, ids.clone()));
+            }
+        });
+        ui.separator();
+        item(ui, out, "Show in File Manager", "", ready, Cmd::Reveal(first));
+        ui.separator();
+        if matches!(self.nav, Nav::Playlist(_)) {
+            item(ui, out, "Remove from Playlist", "", true, Cmd::RemoveFromPlaylist);
+        }
+        item(ui, out, "Remove from Library…", "", true, Cmd::AskRemove(ids));
+        ui.separator();
+        add_item(ui, out);
     }
 
     fn table_head(&self, ui: &Ui, r: Rect, start: f32, out: &mut Vec<Cmd>) {

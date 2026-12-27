@@ -41,6 +41,7 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 item(ui, out, "Add Source…", "Ctrl+O", true, Cmd::Pick(Pick::Source));
+                item(ui, out, "Add Files…", "", true, Cmd::Pick(Pick::Files));
                 item(ui, out, "Rescan All Sources", "F5", !self.lib.sources.is_empty(), Cmd::Rescan(None));
                 ui.separator();
                 item(ui, out, "New Playlist", "Ctrl+N", true, Cmd::NewPlaylist(Vec::new()));
@@ -62,6 +63,7 @@ impl App {
                 item(ui, out, "Select None", "", one.is_some(), Cmd::Select(Vec::new()));
                 ui.separator();
                 item(ui, out, "Remove from Playlist", "Delete", one.is_some() && matches!(self.nav, Nav::Playlist(_)), Cmd::RemoveFromPlaylist);
+                item(ui, out, "Remove from Library…", if matches!(self.nav, Nav::Playlist(_)) { "" } else { "Delete" }, one.is_some() && self.nav != Nav::Removed, Cmd::AskRemove(picked.clone()));
             });
             ui.menu_button("View", |ui| {
                 for (v, label) in VIEWS {
@@ -276,6 +278,9 @@ impl App {
             header(ui, "LIBRARY");
             self.entry(ui, Nav::All, "Music", out);
             self.entry(ui, Nav::Videos, "Videos", out);
+            if self.nav == Nav::Removed || self.lib.tracks.values().any(|t| t.removed && !t.missing) {
+                self.entry(ui, Nav::Removed, "Removed", out);
+            }
             if header(ui, "SOURCES").on_hover_text("Folders and drives with your music and videos").clicked() {
                 out.push(Cmd::Pick(Pick::Source));
             }
@@ -334,6 +339,10 @@ impl App {
         match nav {
             Nav::All => paint::note(p, icon, 9.0, tone),
             Nav::Videos => paint::film(p, icon, 13.0, tone),
+            Nav::Removed => {
+                p.circle_stroke(icon, 5.5, Stroke::new(1.4, tone));
+                p.hline(icon.x - 2.8..=icon.x + 2.8, icon.y, Stroke::new(1.4, tone));
+            }
             Nav::Source(_) => paint::drive(p, icon, tone, connected),
             Nav::Auto(_) => paint::gear(p, icon, tone),
             Nav::Playlist(_) => paint::lines(p, icon, tone),
@@ -354,7 +363,7 @@ impl App {
             Nav::Source(id) => {
                 let Some(s) = self.lib.source(id) else { return };
                 let state = if connected { "Connected" } else { "Not connected. It comes back by itself when you plug it in or mount it." };
-                let resp = resp.on_hover_text(format!("{}\n{state}", s.root.display()));
+                let resp = resp.on_hover_text(format!("{}\n{}{state}", s.root.display(), if s.only.is_some() { "Only the files you added, not the whole folder. " } else { "" }));
                 resp.context_menu(|ui| {
                     item(ui, out, "Rescan", "", connected && !busy, Cmd::Rescan(Some(id)));
                     item(ui, out, "Rename…", "", true, Cmd::Rename(nav));
@@ -371,6 +380,7 @@ impl App {
                     item(ui, out, "Delete…", "", true, Cmd::AskDeletePlaylist(id));
                 });
             }
+            Nav::All | Nav::Videos => drop(resp.context_menu(|ui| crate::list::add_item(ui, out))),
             _ => {}
         }
     }
