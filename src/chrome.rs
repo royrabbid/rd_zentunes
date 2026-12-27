@@ -67,7 +67,7 @@ impl App {
             });
             ui.menu_button("View", |ui| {
                 for (v, label) in VIEWS {
-                    tick(ui, out, s.view == v, label, "", Cmd::View(v));
+                    tick(ui, out, self.view() == v, label, "", Cmd::View(v));
                 }
                 ui.separator();
                 tick(ui, out, s.browser, "Column Browser", "Ctrl+B", Cmd::ToggleBrowser);
@@ -162,7 +162,7 @@ impl App {
         gradient(&p, views, 4.0, grey(98), grey(68));
         for (i, (v, label)) in VIEWS.into_iter().enumerate() {
             let b = Rect::from_min_size(views.min + vec2(28.0 * i as f32, 0.0), vec2(28.0, 22.0));
-            let on = self.lib.settings.view == v;
+            let on = self.view() == v;
             if on {
                 gradient(&p, b.shrink(0.5), 3.0, grey(30), grey(46));
             }
@@ -281,6 +281,10 @@ impl App {
             if self.nav == Nav::Removed || self.lib.tracks.values().any(|t| t.removed && !t.missing) {
                 self.entry(ui, Nav::Removed, "Removed", out);
             }
+            let lost = self.lib.tracks.values().filter(|t| t.missing && !t.removed).count();
+            if self.nav == Nav::NotFound || lost > 0 {
+                self.entry(ui, Nav::NotFound, &format!("Not Found ({lost})"), out);
+            }
             if header(ui, "SOURCES").on_hover_text("Folders and drives with your music and videos").clicked() {
                 out.push(Cmd::Pick(Pick::Source));
             }
@@ -338,11 +342,17 @@ impl App {
             (false, true) => TEXT,
             (false, false) => grey(104),
         };
+        let ink = if nav == Nav::NotFound && !on { paint::WARN } else { ink };
         let icon = r.left_center() + vec2(22.0, 0.0);
         let tone = if on || !connected { ink } else { grey(168) };
         match nav {
             Nav::All => paint::note(p, icon, 9.0, tone),
             Nav::Videos => paint::film(p, icon, 13.0, tone),
+            Nav::NotFound => {
+                let tone = ink;
+                p.circle_stroke(icon, 5.5, Stroke::new(1.4, tone));
+                p.text(icon, Align2::CENTER_CENTER, "?", bold(9.0), tone);
+            }
             Nav::Removed => {
                 p.circle_stroke(icon, 5.5, Stroke::new(1.4, tone));
                 p.hline(icon.x - 2.8..=icon.x + 2.8, icon.y, Stroke::new(1.4, tone));

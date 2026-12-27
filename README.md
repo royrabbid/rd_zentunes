@@ -63,8 +63,12 @@ source that holds only those files.
   the library and in playlists, and are skipped when playing.
 - Drives are recognised by their own ID, so they are found again if they are
   mounted somewhere else. Connecting one picks up new and changed files.
-- A song whose file was deleted disappears from the library. In playlists it is
-  marked "!". A file that was moved inside its source keeps its rating and playlists.
+- Files that were renamed or moved are found again by their size and date, also in another
+  source. They keep their tags, rating, playlists and artwork.
+- What cannot be found is listed under **Not Found**, in orange in the sidebar, and marked
+  "!" in playlists. There you can remove it, show where the file is now with **Locate…**, or
+  choose **Look Again**. After removing it, the file is loaded as a new one when it is back.
+- If a source's own folder was renamed, right-click the source and choose **Change Folder…**.
 - Right-click a source to rescan, rename, move or remove it.
 
 **Music formats:** MP3, AAC and ALAC (M4A), FLAC, Ogg Vorbis, WAV, AIFF.
@@ -85,6 +89,8 @@ counts and playlists. The next episode follows by itself.
 - The usual view is a grid of pictures, one for each season, album or single video.
   Double-click a season to see its episodes, or choose **as List** or **as Album List**.
 - Lists that hold only videos have columns for the series, season and episode.
+- Videos and music each keep their own view. When you add artwork to a season, the videos
+  change to **as Album List**: each season with its picture and its episodes beside it.
 
 ### Pictures for seasons
 
@@ -94,9 +100,16 @@ and open **Picture**:
 - **Choose Season Picture…** takes a JPG, PNG, WebP, BMP or GIF file.
 - **Use the Frame Playing Now** takes what is on the screen. While a video plays,
   right-clicking it offers the same for its own season.
-- **Back to the Automatic Picture** undoes the choice.
+- **Automatic Picture** uses the one in the season's folder, or else the frame again.
+
+The tag editor has the same under its picture: **Choose…**, or click the picture, and
+**Automatic**.
 
 This works for music albums too. The app keeps its own copy of the picture.
+
+You can also put the picture into the season's folder, with a name such as
+`Robots_s01.jpg`, `Season 1.png` or `poster.webp`. If all videos in the folder are of one
+season and it is the only picture there, any name will do. Press `F5` to see it at once.
 
 ## Removing
 

@@ -26,6 +26,8 @@ pub enum Nav {
     Videos,
     /// What the user took out of the library.
     Removed,
+    /// Songs and videos whose files are gone.
+    NotFound,
     Source(u32),
     Auto(Auto),
     Playlist(u32),
@@ -39,6 +41,8 @@ pub enum Pick {
     /// A picture for `art_for`.
     Art,
     Relocate(u32),
+    /// The file of a song that was not found.
+    Locate(u32),
     Xml,
     M3u,
     Export(u32),
@@ -151,6 +155,13 @@ struct Watch {
     _alive: Arc<()>,
 }
 
+/// News about the artwork of an album or season.
+enum Artwork {
+    Chosen(Result<(), String>),
+    /// Whether there is one in the folder of the season.
+    Folder(bool),
+}
+
 pub struct App {
     pub ctx: egui::Context,
     file: PathBuf,
@@ -173,8 +184,8 @@ pub struct App {
     pub art: RefCell<Art>,
     /// What the picture being chosen is for.
     art_for: Vec<String>,
-    art_tx: Sender<(String, Result<(), String>)>,
-    art_rx: Receiver<(String, Result<(), String>)>,
+    art_tx: Sender<(String, Artwork)>,
+    art_rx: Receiver<(String, Artwork)>,
 
     watches: HashMap<u32, Watch>,
     watch_tx: Sender<(u32, Option<PathBuf>)>,
@@ -384,8 +395,11 @@ impl App {
                 scan::Msg::Done { source, seen, unreadable, complete } => {
                     let stopped = self.scans.remove(&source).is_some_and(|s| s.stop.load(Ordering::Relaxed));
                     if complete {
-                        self.lib.mark_missing(source, &seen, &unreadable);
+                        let moved = self.lib.mark_missing(source, &seen, &unreadable);
+                        self.move_art(moved);
+                        self.leave_empty();
                         self.changed();
+                        self.look_for_art(source);
                     }
                     if (stopped || !complete) && self.root(source).is_some() {
                         // It came back, or got more files, while this one was finishing.
@@ -394,6 +408,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Finds artwork that was put into the folders of seasons.
+    fn look_for_art(&self, source: u32) {
+        let mut seasons = HashMap::new();
+        for t in self.lib.tracks.values().filter(|t| t.source == source && t.is_video() && !t.album.is_empty() && !t.removed && !t.missing) {
+            if let std::collections::hash_map::Entry::Vacant(e) = seasons.entry(t.album_key())
+                && let Some(p) = self.path(t)
+            {
+                e.insert((p, t.album.clone(), t.disc));
+            }
+        }
+        let (tx, ctx) = (self.art_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            for (key, (path, series, season)) in seasons {
+                let found = path.parent().is_some_and(|d| art::season_picture(d, &series, season).is_some());
+                let _ = tx.send((key, Artwork::Folder(found)));
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn add_source(&mut self, root: PathBuf) {
@@ -438,6 +472,55 @@ impl App {
         self.changed();
     }
 
+    /// Gives a song that was not found its file back, under whatever name.
+    fn locate(&mut self, id: u32, path: &Path) {
+        let Some(t) = self.lib.tracks.get(&id) else { return };
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
+        let song = name.rsplit_once('.').is_some_and(|(_, e)| scan::EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)));
+        if video::is_video(name) != t.is_video() || !(song || t.is_video()) {
+            let text = format!("“{}” is a {}, and this file is not:\n{}", t.title, if t.is_video() { "video" } else { "song" }, path.display());
+            self.dialog = Some(Dialog::Message("This file does not fit".into(), text));
+            return;
+        }
+        let inside = |s: &Source| {
+            let rel = path.strip_prefix(self.root(s.id)?).ok()?.to_str()?.to_string();
+            s.only.as_ref().is_none_or(|o| o.contains(&rel)).then_some((s.id, rel))
+        };
+        let place = self.lib.sources.iter().find_map(inside);
+        // A file outside of all sources is added like any single file.
+        let new = place.is_none();
+        let (source, rel) = place.unwrap_or_else(|| (self.lib.add_file(folder, sources::volume_of(folder), name), name.to_string()));
+        match scan::one(path, &rel, source) {
+            Ok(found) => {
+                let moved = self.lib.place(id, found);
+                self.move_art(moved.into_iter().collect());
+            }
+            Err(e) => self.dialog = Some(Dialog::Message("This file cannot be read".into(), e.to_string())),
+        }
+        if new && self.watches.contains_key(&source) {
+            self.stop_scan(source);
+            self.rescan(source);
+        } else if new && let Some(s) = self.lib.source(source).cloned() {
+            self.watch(s);
+        }
+        self.leave_empty();
+        self.changed();
+    }
+
+    /// These lists are only in the sidebar while something is in them.
+    fn leave_empty(&mut self) {
+        let mut all = self.lib.tracks.values();
+        let empty = match self.nav {
+            Nav::Removed => !all.any(|t| t.removed && !t.missing),
+            Nav::NotFound => !all.any(|t| t.missing && !t.removed),
+            _ => false,
+        };
+        if empty {
+            self.nav = if self.videos { Nav::Videos } else { Nav::All };
+            self.reset_view();
+        }
+    }
+
     fn relocate(&mut self, id: u32, root: PathBuf) {
         let volume = sources::volume_of(&root);
         if self.lib.sources.iter().any(|s| s.id != id && s.overlaps(&root, volume.as_ref())) {
@@ -473,7 +556,7 @@ impl App {
 
     /// Songs can be reordered by dragging: a playlist, in its own order.
     pub fn manual_order(&self) -> bool {
-        matches!(self.nav, Nav::Playlist(_)) && self.list_sort.is_none() && self.search.is_empty() && self.filter.iter().all(Option::is_none) && self.lib.settings.view == View::List
+        matches!(self.nav, Nav::Playlist(_)) && self.list_sort.is_none() && self.search.is_empty() && self.filter.iter().all(Option::is_none) && self.view() == View::List
     }
 
     pub fn sort_shown(&self) -> Option<(Col, bool)> {
@@ -507,15 +590,17 @@ impl App {
             Nav::Videos => lib.tracks.values().filter(|t| !t.missing && !t.removed && t.is_video()).map(|t| t.id).collect(),
             Nav::Source(s) => lib.tracks.values().filter(|t| t.source == s && !t.missing && !t.removed).map(|t| t.id).collect(),
             Nav::Removed => lib.tracks.values().filter(|t| t.removed && !t.missing).map(|t| t.id).collect(),
+            Nav::NotFound => lib.tracks.values().filter(|t| t.missing && !t.removed).map(|t| t.id).collect(),
             Nav::Auto(a) => lib.auto(a),
             Nav::Playlist(p) => lib.playlists.iter().find(|x| x.id == p).map(|p| p.tracks.clone()).unwrap_or_default(),
         };
         ids.retain(|id| lib.tracks.contains_key(id));
         // A list with nothing but videos has their columns, wherever it is.
         self.videos = self.nav == Nav::Videos || (!ids.is_empty() && ids.iter().all(|id| lib.tracks[id].is_video()));
+        let view = self.view();
         let words: Vec<String> = fold(&self.search).split_whitespace().map(str::to_string).collect();
         ids.retain(|id| lib.tracks[id].matches(&words));
-        if lib.settings.browser && lib.settings.view == View::List {
+        if lib.settings.browser && view == View::List {
             let videos = self.videos;
             // For videos: genre, series and season.
             let field = |t: &Track, i: usize| match i {
@@ -547,9 +632,9 @@ impl App {
             lib.sort(&mut ids, col, up);
         }
         let mut albums = Vec::new();
-        if lib.settings.view != View::List {
+        if view != View::List {
             albums = lib.albums(&ids);
-            if lib.settings.view == View::Grid && let Some(key) = &self.open_album {
+            if view == View::Grid && let Some(key) = &self.open_album {
                 albums.retain(|a| a.key == *key);
                 if albums.is_empty() {
                     self.open_album = None;
@@ -603,8 +688,10 @@ impl App {
             return Some(t.handle.clone());
         }
         if !art.none.contains(&hash) && art.pending.insert(hash) {
-            let song = songs.iter().filter_map(|id| self.lib.tracks.get(id)).find(|t| self.available(t)).and_then(|t| self.path(t));
-            art.loader.request(art::Job { key: hash, song });
+            let tracks = || songs.iter().filter_map(|id| self.lib.tracks.get(id));
+            let song = tracks().find(|t| self.available(t)).and_then(|t| self.path(t));
+            let season = tracks().next().filter(|t| t.is_video() && !t.album.is_empty()).map(|t| (t.album.clone(), t.disc));
+            art.loader.request(art::Job { key: hash, song, season });
         }
         None
     }
@@ -623,13 +710,54 @@ impl App {
         self.ctx.request_repaint();
     }
 
+    pub fn view(&self) -> View {
+        let s = &self.lib.settings;
+        s.video_view.filter(|_| self.videos).unwrap_or(s.view)
+    }
+
+    /// Shows the videos like the albums, with the artwork beside its episodes.
+    /// Once only for those who then prefer tiles; a plain list has no artwork.
+    fn group_videos(&mut self) {
+        let s = &mut self.lib.settings;
+        let now = s.video_view.unwrap_or(s.view);
+        let before = std::mem::replace(&mut s.grouped, true);
+        if now == View::AlbumList || (before && now != View::List) {
+            return;
+        }
+        s.video_view = Some(View::AlbumList);
+        self.changed();
+        if self.videos && !self.watching {
+            self.run(Cmd::View(View::AlbumList));
+        } else {
+            self.refresh();
+        }
+    }
+
+    /// A chosen picture follows an album or season that was renamed, but not a
+    /// few episodes that went to another one.
+    fn move_art(&mut self, moved: Vec<(String, String)>) {
+        let mut group = false;
+        for (from, to) in &moved {
+            let (old, new) = (art::chosen(&art_dir(), from), art::chosen(&art_dir(), to));
+            if old.exists() && !new.exists() && !self.lib.tracks.values().any(|t| t.album_key() == *from) {
+                let _ = std::fs::copy(&old, &new);
+                self.forget_art(to);
+                group |= to.starts_with("series/") && !from.starts_with("series/");
+            }
+        }
+        // Videos that got a picture first, and now a season.
+        if group {
+            self.group_videos();
+        }
+    }
+
     fn set_art(&self, keys: Vec<String>, from: art::From) {
         let (tx, ctx) = (self.art_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             for k in keys {
                 let done = art::choose(&art_dir(), &k, &from);
                 let failed = done.is_err();
-                let _ = tx.send((k, done));
+                let _ = tx.send((k, Artwork::Chosen(done)));
                 ctx.request_repaint();
                 if failed {
                     return;
@@ -649,8 +777,20 @@ impl App {
     fn poll_art(&mut self) {
         while let Ok((key, done)) = self.art_rx.try_recv() {
             match done {
-                Ok(()) => self.forget_art(&key),
-                Err(e) => self.complain("The picture was not changed", e),
+                Artwork::Chosen(Ok(())) => {
+                    self.forget_art(&key);
+                    if key.starts_with("series/") {
+                        self.group_videos();
+                    }
+                }
+                Artwork::Chosen(Err(e)) => self.complain("The picture was not changed", e),
+                Artwork::Folder(found) => {
+                    self.forget_art(&key);
+                    // At every start it is found again: then the view stays.
+                    if found && !self.lib.settings.grouped {
+                        self.group_videos();
+                    }
+                }
             }
         }
         let art = self.art.get_mut();
@@ -718,7 +858,7 @@ impl App {
         if !self.available(t) {
             let source = self.lib.source_name(t.source);
             let why = if t.missing {
-                format!("Its file was not found in “{source}”:\n{}", t.path)
+                format!("Its file was not found in “{source}”:\n{}\n\nIf you know where it is, right-click it and choose Locate….", t.path)
             } else {
                 format!("Its source, “{source}”, is not connected.")
             };
@@ -812,12 +952,22 @@ impl App {
         let name = match what {
             Pick::Export(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("Playlist".into(), |p| p.name.replace('/', "-")),
             Pick::StorePreset => self.preset_name.replace('/', "-"),
+            Pick::Locate(id) => self.lib.tracks.get(&id).map_or(String::new(), |t| t.title.clone()),
             _ => String::new(),
         };
+        // Artwork is likely to be beside the episodes or songs.
+        let of_art = |t: &&Track| what == Pick::Art && self.art_for.contains(&t.album_key()) && self.available(t);
+        let folder = self.lib.tracks.values().find(of_art).and_then(|t| Some(self.path(t)?.parent()?.to_path_buf()));
+        // A renamed file is likely to be where it was, or near.
+        let lost = if let Pick::Locate(id) = what { self.lib.tracks.get(&id).and_then(|t| self.path(t)) } else { None };
+        let folder = folder.or_else(|| lost?.ancestors().skip(1).find(|p| p.is_dir()).map(Path::to_path_buf));
         std::thread::spawn(move || {
-            let d = rfd::FileDialog::new();
+            let mut d = rfd::FileDialog::new();
+            if let Some(f) = folder {
+                d = d.set_directory(f);
+            }
+            let kinds: Vec<String> = scan::EXTENSIONS.iter().chain(video::EXTENSIONS).flat_map(|e| [e.to_string(), e.to_uppercase()]).collect();
             if what == Pick::Files {
-                let kinds: Vec<String> = scan::EXTENSIONS.iter().chain(video::EXTENSIONS).flat_map(|e| [e.to_string(), e.to_uppercase()]).collect();
                 for p in d.set_title("Choose songs or videos").add_filter("Music and videos", &kinds).pick_files().into_iter().flatten() {
                     let _ = tx.send((what, p));
                 }
@@ -826,6 +976,7 @@ impl App {
             let path = match what {
                 Pick::Source | Pick::Relocate(_) => d.set_title("Choose a folder or drive with music or videos").pick_folder(),
                 Pick::Files => None,
+                Pick::Locate(_) => d.set_title(format!("Where is “{name}”?")).add_filter("Music and videos", &kinds).pick_file(),
                 Pick::Art => d.set_title("Choose a picture").add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "bmp", "gif", "JPG", "JPEG", "PNG", "WEBP"]).pick_file(),
                 Pick::Xml => d.set_title("Import Library").add_filter("Library XML", &["xml"]).pick_file(),
                 Pick::M3u => d.set_title("Import Playlist").add_filter("Playlists", &["m3u", "m3u8"]).pick_file(),
@@ -857,6 +1008,7 @@ impl App {
                 return self.set_art(keys, art::From::File(path));
             }
             Pick::Relocate(id) => return self.relocate(id, path),
+            Pick::Locate(id) => return self.locate(id, &path),
             Pick::Xml => import::library_xml(&mut self.lib, &path).map(|r| {
                 let missing = if r.matched < r.songs { "\n\nSongs that were not found are not in any of your sources. After adding a source, you can import the file again." } else { "" };
                 Some(format!("Found {} of its {} songs in your library, and added {} playlists.\n\nPlay counts, ratings and dates were copied.{missing}", text::thousands(r.matched), text::thousands(r.songs), r.playlists))
@@ -961,6 +1113,12 @@ impl App {
                 };
                 let (file, it) = if ids.len() == 1 { ("The file stays on your drive. Nothing is deleted there.", "it") } else { ("The files stay on your drive. Nothing is deleted there.", "them") };
                 let text = format!("{file}\n\nThis takes {it} out of the library and your playlists. You can bring {it} back from “Removed” in the sidebar.");
+                let text = if ids.iter().all(|id| self.lib.tracks[id].missing) {
+                    let file = if ids.len() == 1 { "Its file was" } else { "Their files were" };
+                    format!("{file} not found. This takes {it} out of the library and your playlists, with the tags and ratings you gave {it}.\n\nIf a file comes back, it is loaded again as a new one.")
+                } else {
+                    text
+                };
                 self.dialog = Some(Dialog::Confirm(format!("Remove {what} from the library?"), text, "Remove from Library", Cmd::Remove(ids)));
             }
             Cmd::Remove(ids) => {
@@ -968,14 +1126,12 @@ impl App {
                 if self.playing.is_some_and(|p| ids.contains(&p)) {
                     self.halt();
                 }
+                self.leave_empty();
                 self.changed();
             }
             Cmd::PutBack(ids) => {
                 self.lib.put_back(&ids);
-                if self.nav == Nav::Removed && !self.lib.tracks.values().any(|t| t.removed && !t.missing) {
-                    self.nav = Nav::All;
-                    self.reset_view();
-                }
+                self.leave_empty();
                 self.changed();
             }
             Cmd::MoveTo(songs, row) => {
@@ -994,7 +1150,14 @@ impl App {
             }
             Cmd::View(v) => {
                 self.watching = false;
-                self.lib.settings.view = v;
+                if self.videos {
+                    self.lib.settings.video_view = Some(v);
+                } else {
+                    // The videos stay as they were.
+                    let s = &mut self.lib.settings;
+                    s.video_view.get_or_insert(s.view);
+                    s.view = v;
+                }
                 self.open_album = None;
                 self.changed();
                 self.refresh();
@@ -1163,23 +1326,16 @@ impl App {
                 self.dialog = Form::new(self, &ids).map(|f| Dialog::Tags(Box::new(f)));
             }
             Cmd::Tag(list) => {
-                let mut moved = std::collections::HashMap::new();
+                let mut moved = Vec::new();
                 for (id, tags) in list {
                     let Some(old) = self.lib.tracks.get(&id).map(Track::album_key) else { continue };
                     self.lib.tag(&[id], &tags);
                     let new = self.lib.tracks[&id].album_key();
                     if old != new {
-                        moved.entry(old).or_insert(new);
+                        moved.push((old, new));
                     }
                 }
-                // A chosen picture follows an album or season that was renamed,
-                // but not a few episodes that went to another one.
-                for (old, new) in moved.iter().filter(|(old, _)| !self.lib.tracks.values().any(|t| t.album_key() == **old)) {
-                    let (old, new) = (art::chosen(&art_dir(), old), art::chosen(&art_dir(), new));
-                    if old.exists() && !new.exists() {
-                        let _ = std::fs::copy(&old, &new);
-                    }
-                }
+                self.move_art(moved);
                 self.art.get_mut().none.clear();
                 self.changed();
             }
@@ -1203,6 +1359,12 @@ impl App {
                     // Only the app's own copy: see `art::choose`.
                     let _ = std::fs::remove_file(art::chosen(&art_dir(), &k));
                     self.forget_art(&k);
+                    // The artwork in the folder counts like a chosen one.
+                    let song = self.lib.tracks.values().find(|t| t.album_key() == k && t.is_video() && !t.album.is_empty() && self.available(t));
+                    let found = song.and_then(|t| art::season_picture(self.path(t)?.parent()?, &t.album, t.disc));
+                    if found.is_some() {
+                        self.group_videos();
+                    }
                 }
             }
             Cmd::Watch(on) => {

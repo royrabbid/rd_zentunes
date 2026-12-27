@@ -119,6 +119,15 @@ pub fn read(path: &Path) -> Track {
     t
 }
 
+/// Reads a single song or video that is at `rel` in its source.
+pub fn one(path: &Path, rel: &str, source: u32) -> std::io::Result<Track> {
+    let meta = path.metadata()?;
+    let mut t = if video::is_video(rel) { read_video(path, rel, &mut video::Probe::default()) } else { read(path) };
+    t.mtime = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    (t.path, t.size, t.source) = (rel.into(), meta.len(), source);
+    Ok(t)
+}
+
 /// Names of videos come from their file names: the titles inside video files
 /// are often advertising.
 fn read_video(path: &Path, rel: &str, probe: &mut video::Probe) -> Track {

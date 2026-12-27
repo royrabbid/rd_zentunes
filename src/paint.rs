@@ -8,6 +8,8 @@ pub const fn grey(v: u8) -> Color32 {
 pub const TEXT: Color32 = grey(226);
 /// Songs and sources that are not connected.
 pub const OFFLINE: Color32 = grey(100);
+/// Something needs a look.
+pub const WARN: Color32 = Color32::from_rgb(245, 165, 70);
 pub const BLUE: Color32 = Color32::from_rgb(96, 160, 245);
 pub const BACK: Color32 = Color32::from_rgb(28, 29, 32);
 pub const STRIPE: Color32 = Color32::from_rgb(35, 37, 41);

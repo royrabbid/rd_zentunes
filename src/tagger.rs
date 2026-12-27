@@ -368,7 +368,7 @@ impl Form {
             x += w;
         }
         // Short for a few files, and never so tall that the fields do not fit.
-        let room = (ui.ctx().content_rect().height() - 470.0 - if self.tool.is_some() { 80.0 } else { 0.0 }).max(76.0);
+        let room = (ui.ctx().content_rect().height() - 500.0 - if self.tool.is_some() { 80.0 } else { 0.0 }).max(76.0);
         let height = (self.rows.len() as f32 * ROW).clamp(ROW * 3.0, room);
         let mut click = None;
         ui.add_space(-ui.spacing().item_spacing.y);
@@ -431,7 +431,7 @@ impl Form {
     fn picture(&self, ui: &mut Ui, app: &App, out: &mut Vec<Cmd>) {
         ui.vertical(|ui| {
             ui.set_width(156.0);
-            let (r, _) = ui.allocate_exact_size(vec2(150.0, 150.0), Sense::hover());
+            let (r, resp) = ui.allocate_exact_size(vec2(150.0, 150.0), Sense::click());
             let ids: Vec<u32> = self.chosen.iter().map(|i| self.rows[*i].id).collect();
             let keys = app.art_keys(&ids);
             ui.painter().rect_filled(r, 3.0, grey(18));
@@ -449,9 +449,22 @@ impl Form {
             };
             let what = if keys.len() > 1 { format!("{} pictures", keys.len()) } else { what };
             ui.add(egui::Label::new(RichText::new(what).size(11.0).color(grey(160))).truncate());
-            ui.horizontal(|ui| {
-                ui.menu_button("Picture ▾", |ui| app.art_menu(ui, &ids, out)).response.on_hover_text("Choose the picture of this album or season. It is saved at once.");
-            });
+            let on = !keys.is_empty();
+            let what = if first.is_some_and(|t| t.is_video() && !t.album.is_empty()) { "season" } else { "album" };
+            let choose = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let choose = ui.add_enabled(on, Button::new("Choose…")).on_hover_text(format!("Choose a picture for this {what}. It is saved at once."));
+                if ui.add_enabled(on, Button::new("Automatic")).on_hover_text(format!("Finds the picture in the folder of this {what}. For videos without one, it is a frame of the first episode.")).clicked() {
+                    out.push(Cmd::ResetArt(keys.clone()));
+                }
+                choose.clicked()
+            }).inner;
+            if app.can_take_frame() && ui.add_enabled(on, Button::new("Use the Frame Playing")).clicked() {
+                out.push(Cmd::FrameArt(keys.clone()));
+            }
+            if choose || (on && resp.on_hover_text("Click to choose a picture").clicked()) {
+                out.push(Cmd::ChooseArt(keys));
+            }
         });
     }
 
@@ -602,10 +615,13 @@ impl App {
         };
         let label = format!("Choose {what} Picture…").replace("  ", " ");
         item(ui, out, &label, "", true, Cmd::ChooseArt(keys.clone()));
-        let playing = self.player.screen().and(self.playing).and_then(|id| self.lib.tracks.get(&id));
-        if playing.is_some() {
+        if self.can_take_frame() {
             item(ui, out, "Use the Frame Playing Now", "", true, Cmd::FrameArt(keys.clone()));
         }
-        item(ui, out, "Back to the Automatic Picture", "", keys.iter().any(|k| self.has_own_art(k)), Cmd::ResetArt(keys));
+        item(ui, out, "Automatic Picture", "", what == "Season" || keys.iter().any(|k| self.has_own_art(k)), Cmd::ResetArt(keys));
+    }
+
+    pub fn can_take_frame(&self) -> bool {
+        self.player.screen().is_some() && self.playing.is_some()
     }
 }

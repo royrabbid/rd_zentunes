@@ -68,7 +68,26 @@ impl App {
         if self.rows.is_empty() {
             return self.empty(ui, out);
         }
-        match self.lib.settings.view {
+        if self.nav == Nav::NotFound {
+            Panel::top("lost").frame(Frame::NONE.fill(Color32::from_rgb(66, 48, 26)).inner_margin(vec2(10.0, 7.0))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("The files of these are gone, or have another name.").color(paint::WARN));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Remove All…").on_hover_text("Takes them out of the library").clicked() {
+                            out.push(Cmd::AskRemove(self.rows.to_vec()));
+                        }
+                        if ui.button("Look Again").on_hover_text("Scans all sources for them (F5)").clicked() {
+                            out.push(Cmd::Rescan(None));
+                        }
+                        let one = self.selected();
+                        if ui.add_enabled(one.len() == 1, egui::Button::new("Locate…")).on_hover_text("Shows where the file of the selected one is now").clicked() {
+                            out.push(Cmd::Pick(crate::app::Pick::Locate(one[0])));
+                        }
+                    });
+                });
+            });
+        }
+        match self.view() {
             View::List => {
                 if self.lib.settings.browser {
                     Panel::top("browser").frame(Frame::NONE).resizable(true).default_size(150.0).size_range(70.0..=500.0).show(ui, |ui| self.browser(ui, out));
@@ -194,7 +213,7 @@ impl App {
         let body = Rect::from_min_max(head.left_bottom(), area.max);
         let mut shift = 0.0;
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            let id = (albums.is_some(), self.lib.settings.view == View::CoverFlow);
+            let id = (albums.is_some(), self.view() == View::CoverFlow);
             let mut scroll = ScrollArea::both().id_salt(id).auto_shrink(false);
             if let Some(row) = self.scroll_to.take() {
                 let y = match albums {
@@ -383,6 +402,10 @@ impl App {
             item(ui, out, "Put Back in Library", "", true, Cmd::PutBack(ids));
             item(ui, out, "Show in File Manager", "", ready, Cmd::Reveal(first));
             return;
+        }
+        if self.lib.tracks[&first].missing {
+            item(ui, out, "Locate…", "", true, Cmd::Pick(crate::app::Pick::Locate(first)));
+            ui.separator();
         }
         item(ui, out, "Play", "", ready, play);
         item(ui, out, "Play Next", "", ready, Cmd::PlayNext(ids.clone()));
