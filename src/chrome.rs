@@ -240,7 +240,7 @@ impl App {
             }
             return;
         };
-        cell(&p, line(3.0, 26.0), &t.title, bold(12.5), ink, Align::Center);
+        cell(&p, line(3.0, 26.0), t.name(), bold(12.5), ink, Align::Center);
         cell(&p, line(18.0, 26.0), &t.about(), font(11.5), ink, Align::Center);
 
         let bar = Rect::from_min_max(pos2(r.left() + 52.0, r.bottom() - 13.5), pos2(r.right() - 52.0, r.bottom() - 6.5));
@@ -560,7 +560,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
             crate::covers::cover(self, ui.painter(), r, &t.album_key(), &[id], self.available(t));
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(&t.title).font(bold(15.0)));
+                ui.label(egui::RichText::new(t.name()).font(bold(15.0)));
                 ui.label(&t.artist);
                 ui.label(&t.album);
                 let (r, stars) = ui.allocate_exact_size(vec2(80.0, 18.0), Sense::click());

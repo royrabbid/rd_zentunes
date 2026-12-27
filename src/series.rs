@@ -5,6 +5,7 @@ pub struct Guess {
     pub series: String,
     pub season: u32,
     pub episode: u32,
+    /// Empty if the name has only the number of the episode.
     pub title: String,
     pub year: u32,
 }
@@ -174,7 +175,7 @@ pub fn guess(path: &str) -> Guess {
     let mut title = clean(&stem[m.end..]).0;
     // `clean` never treats the first word as junk, because a name may be one.
     if title.is_empty() || title.split(' ').next().is_some_and(|w| JUNK.contains(&w.to_lowercase().as_str())) {
-        title = format!("Episode {}", m.episode);
+        title.clear();
     }
     Guess { series, season: m.season.or(season.map(|s| s.1)).unwrap_or(0), episode: m.episode, title, year }
 }
@@ -188,16 +189,16 @@ mod tests {
         for (path, series, season, episode, title, year) in [
             ("Robots.S01E02.The.Move.720p.WEB-DL.x264-GRP.mkv", "Robots", 1, 2, "The Move", 0),
             ("TV/Robots - 1x03 - Rain.mp4", "Robots", 1, 3, "Rain", 0),
-            ("Robots (2016)/Season 2/Robots s02e10-e11.mkv", "Robots", 2, 10, "Episode 10", 0),
+            ("Robots (2016)/Season 2/Robots s02e10-e11.mkv", "Robots", 2, 10, "", 0),
             ("Robots (2016)/Season 2/04 - Snow.mkv", "Robots", 2, 4, "Snow", 0),
-            ("Robots Season 3/Episode 7.avi", "Robots", 3, 7, "Episode 7", 0),
+            ("Robots Season 3/Episode 7.avi", "Robots", 3, 7, "", 0),
             ("La casa/Temporada 1/Capítulo 5 - Adiós.mp4", "La casa", 1, 5, "Adiós", 0),
             ("Ren&Stimpy/Ren Y Stimpy 05x08a Sammy y yo.avi", "Ren Y Stimpy", 5, 8, "Sammy y yo", 0),
             ("vInvasion/sIII/New folder/V.Invasion.Temp3x04_Español.avi", "V Invasion", 3, 4, "Español", 0),
             ("vInvasion/sII/V Invasion - Parte7_ESP.avi", "V Invasion", 2, 7, "ESP", 0),
             ("Films/Big Film Part 2.mkv", "", 0, 0, "Big Film Part 2", 0),
             ("Course/Episode 12 Loops.mp4", "Course", 0, 12, "Loops", 0),
-            ("Show S01E01 1080p.mkv", "Show", 1, 1, "Episode 1", 0),
+            ("Show S01E01 1080p.mkv", "Show", 1, 1, "", 0),
             ("Films/Big.Film.2019.1080p.BluRay.mkv", "", 0, 0, "Big Film", 2019),
             ("Films/Big Film (2019).mkv", "", 0, 0, "Big Film", 2019),
             ("Holiday 2021.webm", "", 0, 0, "Holiday 2021", 2021),

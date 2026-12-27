@@ -38,7 +38,7 @@ pub fn add_item(ui: &mut Ui, out: &mut Vec<Cmd>) {
 fn value(app: &App, t: &Track, c: Col) -> String {
     let zero = |n: u32| if n == 0 { String::new() } else { n.to_string() };
     match c {
-        Col::Name => t.title.clone(),
+        Col::Name => t.name().to_string(),
         Col::Time => if t.millis > 0 { text::clock(t.millis) } else { String::new() },
         Col::Artist => t.artist.clone(),
         // Among music, the season would not have a column of its own.
@@ -378,7 +378,7 @@ impl App {
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drag")));
             let tag = Rect::from_min_size(at + vec2(12.0, 8.0), vec2(if n == 1 { 180.0 } else { 70.0 }, 18.0));
             p.rect_filled(tag, 9.0, BLUE);
-            let label = if n == 1 { t.title.clone() } else { format!("{n} items") };
+            let label = if n == 1 { t.name().to_string() } else { format!("{n} items") };
             cell(&p, tag.shrink2(vec2(8.0, 0.0)), &label, font(11.5), Color32::WHITE, Align::Min);
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }

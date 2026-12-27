@@ -2,7 +2,7 @@
 
 An offline library and player for music and videos kept on several drives. It has no
 store and no accounts, and it never connects to the Internet. It never changes
-your files.
+or deletes your files; it only renames them when you use **Rename Files** in the tag editor.
 
 ## Download and run
 
@@ -127,14 +127,34 @@ series, season and episode, where songs have an album, disc and track.
 
 | Tool | |
 |---|---|
-| Tags from Name | Fills the tags from the file names with a template such as `%2 S%DE%6 %3`, and shows the result before you apply it. For videos, **Automatic** needs no template |
+| Tags from Name | Fills the tags from the file names with a template, see below. For videos, **Automatic** needs no template |
+| Rename Files | Names the files on the drive after their tags, with a template |
 | Number | Numbers the chosen files in order, from any number |
 | Replace | Finds and replaces text in one field or all, or removes it |
 | Case | Lower case, upper case, or capitals for each word or the first |
 | Swap | Exchanges artist, album (series) and name |
-| Undo, Redo, Revert | Nothing is saved until you press **Save** |
+| Undo, Redo, Revert | Tags are not saved until you press **Save**. Undo also gives renamed files their old names back, while the editor is open |
 
 The `▾` beside each field offers the names already in your library.
+
+### Templates
+
+They work as in RD_Mtagger, in both directions: `%2 %Dx%6 - %3` reads or makes
+`Robots 1x02 - The Move`. The editor shows what each file gets before anything happens.
+
+| | |
+|---|---|
+| `%1` artist, `%2` album or series, `%3` name, `%4` year, `%5` genre, `%6` track or episode, `%7` composer, `%A` album artist, `%D` disc or season | Tags |
+| `%0` file number, `%8` bitrate, `%9` duration, `%F` old file name | Only for new names |
+| `%%` | Text to leave out. In new names, a `%` |
+| `\` | The folder above: `%2\Season %D\%6 - %3`. `\\` skips a folder |
+| `[text]:%3`, `%3:[text]`, `%6:-[Track]` | Adds text before or after a tag, or removes it |
+
+**Add** keeps a template in the list, and the one with the ★ is chosen when the page opens.
+Songs and videos have their own lists. Renaming never replaces another file, and leaves out
+files that lack a tag the template needs. Tags, ratings, playlists and artwork stay.
+
+The list shows the name tag. Without one, it shows the file name.
 
 New videos start with tags read from names such as `Robots.S01E02.The Move.mkv` or
 `Robots/Season 1/02 - The Move.mkv`. Tags you edit are kept in the library, not in the
@@ -178,7 +198,7 @@ even if the music has moved to another drive.
 
 `src/sources.rs` finds drives, `scan.rs` reads tags, `library.rs` holds songs and
 playlists, `player.rs`, `video.rs` and `queue.rs` play. `eq.rs` is the
-equalizer, `series.rs` reads file names, and `tags.rs` has the tools of the tag editor. `app.rs` is the window's state;
+equalizer, `series.rs` reads file names, `rename.rs` changes them, and `tags.rs` has the tools of the tag editor. `app.rs` is the window's state;
 `chrome.rs`, `list.rs`, `covers.rs`, `stage.rs`, `mixer.rs` and `tagger.rs` draw it. `build-release.sh` runs
 the tests and builds; `deps.sh` installs what is missing.
 

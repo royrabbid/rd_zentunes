@@ -5,6 +5,7 @@ pub mod import;
 pub mod library;
 pub mod player;
 pub mod queue;
+pub mod rename;
 pub mod scan;
 pub mod series;
 pub mod sources;

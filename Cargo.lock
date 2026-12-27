@@ -2949,6 +2949,7 @@ dependencies = [
  "plist",
  "rfd",
  "rodio",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",

@@ -2,6 +2,7 @@
 use crate::eq::Eq;
 use crate::series;
 use crate::sources::{Source, Volume};
+use crate::tags::Templates;
 use crate::text::{fold, now, sort_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -15,6 +16,7 @@ pub struct Track {
     pub source: u32,
     /// Path inside the source.
     pub path: String,
+    /// Empty when there is no such tag: see `name`.
     pub title: String,
     pub artist: String,
     pub album_artist: String,
@@ -48,6 +50,10 @@ pub struct Track {
 impl Track {
     pub fn file_name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or("")
+    }
+    /// What the window calls it: its name tag, or else its file name.
+    pub fn name(&self) -> &str {
+        if self.title.is_empty() { crate::tags::stem(self.file_name()) } else { &self.title }
     }
     pub fn folder(&self) -> &str {
         self.path.rsplit_once('/').map_or("", |p| p.0)
@@ -109,7 +115,7 @@ impl Track {
     }
     pub fn matches(&self, words: &[String]) -> bool {
         words.is_empty() || {
-            let all = fold(&format!("{}\n{}\n{}\n{}\n{}", self.title, self.artist, self.album, self.album_artist, self.composer));
+            let all = fold(&format!("{}\n{}\n{}\n{}\n{}", self.name(), self.artist, self.album, self.album_artist, self.composer));
             words.iter().all(|w| all.contains(w.as_str()))
         }
     }
@@ -264,6 +270,12 @@ pub struct Settings {
     pub video_columns: Vec<(Col, f32)>,
     pub video_sort: (Col, bool),
     pub grid_size: f32,
+    /// Templates that make file names from tags, for songs and for videos.
+    pub song_names: Templates,
+    pub video_names: Templates,
+    /// Templates that fill tags from file names.
+    pub song_tags: Templates,
+    pub video_tags: Templates,
     pub eq: Eq,
 }
 
@@ -283,6 +295,10 @@ impl Default for Settings {
             video_columns: [Col::Name, Col::Time, Col::Album, Col::Disc, Col::Track, Col::Genre, Col::Rating, Col::Plays, Col::Year, Col::Source].map(|c| (c, c.default_width())).to_vec(),
             video_sort: (Col::Album, true),
             grid_size: 140.0,
+            song_names: Templates::new(&["%6 - %3", "%1 - %3", "%6 - %1 - %3", "%1 - %2 - %6 - %3", "%6. %3"]),
+            video_names: Templates::new(&["%2 %Dx%6 - %3", "%2 %Dx%6", "%2 S0%DE%6 - %3", "%2 S0%DE%6", "%6 - %3", "%3 (%4)"]),
+            song_tags: Templates::new(&["%6 - %3", "%1 - %3", "%6 - %1 - %3", "%1 - %2 - %6 - %3", "%1 - %2\\%6 - %3", "%1 - %2 (%4)\\%6 - %3", "%1\\%2\\%6 - %3"]),
+            video_tags: Templates::new(&["%2 %Dx%6 - %3", "%2 S%DE%6 %3", "%2 S%DE%6", "%2 S%D E%6", "%2 - %6 - %3", "%6 - %3", "%2\\Season %D\\%6 - %3", "%3 (%4)"]),
             eq: Eq::default(),
         }
     }
@@ -341,6 +357,10 @@ impl Library {
         if f.version < 3 {
             f.tracks.iter_mut().filter(|t| !t.tagged && t.is_video()).for_each(Track::guess_series);
         }
+        // Before version 4, episodes without a name were called "Episode 1".
+        if f.version < 4 {
+            f.tracks.iter_mut().filter(|t| t.is_video() && t.title == format!("Episode {}", t.track_no)).for_each(|t| t.title.clear());
+        }
         let top = f.sources.iter().map(|s| s.id).chain(f.playlists.iter().map(|p| p.id)).chain(f.tracks.iter().map(|t| t.id)).max();
         Ok(Library {
             next_id: f.next_id.max(top.unwrap_or(0)),
@@ -364,7 +384,7 @@ impl Library {
         }
         let mut tracks: Vec<&Track> = self.tracks.values().collect();
         tracks.sort_unstable_by_key(|t| t.id);
-        let out = Out { version: 3, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
+        let out = Out { version: 4, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
         let write = || -> std::io::Result<()> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -474,6 +494,9 @@ impl Library {
     /// folders that could not be read are left alone. Nothing is deleted.
     /// Returns the albums and seasons that got another key, as `join_moved`.
     pub fn mark_missing(&mut self, source: u32, seen: &HashSet<String>, unreadable: &[String]) -> Vec<(String, String)> {
+        // Removed, and gone since before this scan: forgotten. If one stayed, it
+        // could make a new file with another name disappear from the library.
+        self.tracks.retain(|_, t| !(t.source == source && t.missing && t.removed));
         for t in self.tracks.values_mut().filter(|t| t.source == source) {
             let unknown = unreadable.iter().any(|d| t.path.strip_prefix(d.as_str()).is_some_and(|r| d.is_empty() || r.starts_with('/')));
             if !unknown {
@@ -543,6 +566,37 @@ impl Library {
         let keys = (old.album_key(), new.album_key());
         self.tracks.insert(id, new);
         (keys.0 != keys.1).then_some(keys)
+    }
+
+    /// Notes the new paths of files that were renamed here. Returns the old
+    /// and new keys of albums and seasons, where they differ.
+    pub fn renamed(&mut self, list: &[(u32, String)]) -> Vec<(String, String)> {
+        let mut keys = Vec::new();
+        for (id, path) in list {
+            // Whatever had this name before is gone, or was renamed as well.
+            let source = self.tracks.get(id).map(|t| t.source);
+            let gone = self.tracks.values().find(|t| Some(t.source) == source && t.path == *path && !list.iter().any(|x| x.0 == t.id)).map(|t| t.id);
+            if let Some(gone) = gone {
+                self.tracks.remove(&gone);
+                self.playlists.iter_mut().for_each(|p| p.tracks.retain(|t| *t != gone));
+            }
+            let Some(t) = self.tracks.get_mut(id) else { continue };
+            let (key, old) = (t.album_key(), std::mem::replace(&mut t.path, path.clone()));
+            // The tags of a video came from its old name: they stay.
+            t.tagged |= t.is_video();
+            if key != t.album_key() {
+                keys.push((key, t.album_key()));
+            }
+            let only = self.sources.iter_mut().filter(|s| Some(s.id) == source).find_map(|s| s.only.as_mut());
+            if let Some(only) = only {
+                // Files that swap names both stay.
+                only.retain(|n| *n != old || list.iter().any(|x| x.1 == old));
+                if !only.contains(path) {
+                    only.push(path.clone());
+                }
+            }
+        }
+        keys
     }
 
     /// Changes the tags of songs and videos, here in the library and not in their files.
@@ -640,7 +694,7 @@ impl Library {
         let name = |id: &u32| -> String {
             let t = t(id);
             match col {
-                Col::Name => sort_key(&t.title),
+                Col::Name => sort_key(t.name()),
                 Col::Artist => sort_key(&t.artist),
                 Col::Album => sort_key(&t.album),
                 Col::Genre => sort_key(&t.genre),
@@ -674,7 +728,7 @@ impl Library {
             if first.is_video() {
                 let n = tracks.len();
                 let (title, artist, note) = if first.album.is_empty() {
-                    (first.title.clone(), first.about(), String::new())
+                    (first.name().to_string(), first.about(), String::new())
                 } else {
                     let season = if first.disc > 0 { format!("Season {}", first.disc) } else { String::new() };
                     (first.album.clone(), season, format!("{n} episode{}", if n == 1 { "" } else { "s" }))

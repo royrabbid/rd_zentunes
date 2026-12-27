@@ -101,7 +101,7 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
     let _ = tx.send(Msg::Done { source: id, seen, unreadable, complete });
 }
 
-/// Reads one file's tags. A file with bad tags still gets a title.
+/// Reads one file's tags. What has no name tag is shown with its file name.
 pub fn read(path: &Path) -> Track {
     // Strict first; damaged files get a more forgiving second look.
     let tags = |options: ParseOptions| std::panic::catch_unwind(|| read_tags(path, options)).ok().flatten();
@@ -112,9 +112,6 @@ pub fn read(path: &Path) -> Track {
     if t.millis == 0 {
         let length = std::panic::catch_unwind(|| crate::player::length(path)).ok().flatten();
         t.millis = length.map_or(0, |d| d.as_millis() as u64);
-    }
-    if t.title.is_empty() {
-        t.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     }
     t
 }

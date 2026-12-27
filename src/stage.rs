@@ -188,7 +188,7 @@ impl App {
         }
         let name = |y: f32| Rect::from_min_max(pos2(back.right() + 14.0, area.top() + y), pos2(area.right() - 14.0, area.top() + y + 16.0));
         let about = t.about();
-        cell(&p, name(if about.is_empty() { 12.0 } else { 4.0 }), &t.title, bold(13.5), fade(Color32::WHITE), Align::Min);
+        cell(&p, name(if about.is_empty() { 12.0 } else { 4.0 }), t.name(), bold(13.5), fade(Color32::WHITE), Align::Min);
         cell(&p, name(20.0), &about, font(12.0), fade(grey(200)), Align::Min);
 
         let y = bar.bottom() - 22.0;

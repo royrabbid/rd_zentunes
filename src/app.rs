@@ -1,7 +1,7 @@
 //! Application state, and the commands that change it.
 use crate::paint;
 use crate::stage::{Deck, Screen};
-use crate::tagger::Form;
+use crate::tagger::{Form, Turn};
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use rd_zentunes::art::{self, Cover, Loader};
 use rd_zentunes::eq::{self, Eq, Preset};
@@ -10,7 +10,8 @@ use rd_zentunes::player::Event;
 use rd_zentunes::queue::Queue;
 use rd_zentunes::sources::{self, Source};
 use rd_zentunes::text::{self, fold};
-use rd_zentunes::{import, scan, video};
+use rd_zentunes::tags::Templates;
+use rd_zentunes::{import, rename, scan, video};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,10 @@ pub enum Cmd {
     Info(u32),
     EditTags(Vec<u32>),
     Tag(Vec<(u32, Tags)>),
+    /// Renames files on the drive, to these paths in their sources.
+    RenameFiles(Vec<(u32, String)>, Turn),
+    /// Keeps the list of templates.
+    Templates { extract: bool, video: bool, set: Templates },
     /// Pictures for albums and seasons, by their keys.
     ChooseArt(Vec<String>),
     FrameArt(Vec<String>),
@@ -478,7 +483,7 @@ impl App {
         let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
         let song = name.rsplit_once('.').is_some_and(|(_, e)| scan::EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)));
         if video::is_video(name) != t.is_video() || !(song || t.is_video()) {
-            let text = format!("“{}” is a {}, and this file is not:\n{}", t.title, if t.is_video() { "video" } else { "song" }, path.display());
+            let text = format!("“{}” is a {}, and this file is not:\n{}", t.name(), if t.is_video() { "video" } else { "song" }, path.display());
             self.dialog = Some(Dialog::Message("This file does not fit".into(), text));
             return;
         }
@@ -505,6 +510,36 @@ impl App {
         }
         self.leave_empty();
         self.changed();
+    }
+
+    /// Gives files the names from the tag editor, on the drive and in the library.
+    fn rename_files(&mut self, list: Vec<(u32, String)>, turn: Turn) {
+        let (mut items, mut moves, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, new) in list {
+            let Some(t) = self.lib.tracks.get(&id).filter(|t| t.path != new) else { continue };
+            // A scan that already passed it would report the old name.
+            if self.scans.contains_key(&t.source) {
+                errors.push(format!("{}: its source is being scanned, try again when that is done", t.file_name()));
+                continue;
+            }
+            match (self.path(t), self.root(t.source)) {
+                (Some(from), Some(root)) if !t.missing => {
+                    moves.push((from, root.join(&new)));
+                    items.push((id, t.path.clone(), new));
+                }
+                _ => errors.push(format!("{}: the file is not there now", t.file_name())),
+            }
+        }
+        let (done, failed) = rename::all(&moves);
+        errors.extend(failed);
+        let done: Vec<(u32, String, String)> = done.into_iter().map(|i| items[i].clone()).collect();
+        let paths: Vec<(u32, String)> = done.iter().map(|d| (d.0, d.2.clone())).collect();
+        let moved = self.lib.renamed(&paths);
+        self.move_art(moved);
+        self.changed();
+        if let Some(Dialog::Tags(form)) = &mut self.dialog {
+            form.renamed(&done, errors, turn);
+        }
     }
 
     /// These lists are only in the sidebar while something is in them.
@@ -862,7 +897,7 @@ impl App {
             } else {
                 format!("Its source, “{source}”, is not connected.")
             };
-            self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.title), why));
+            self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.name()), why));
             return;
         }
         if t.removed {
@@ -870,7 +905,7 @@ impl App {
         }
         if !self.playable(t) {
             let why = "Videos are played by libmpv, and it is not installed.\n\nClose the app and open it again with run.sh, which installs it. Or install the package yourself: libmpv1 or libmpv2 on Ubuntu, mpv-libs on Fedora, mpv on Arch.";
-            self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.title), why.into()));
+            self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.name()), why.into()));
             return;
         }
         self.failures = 0;
@@ -952,7 +987,7 @@ impl App {
         let name = match what {
             Pick::Export(id) => self.lib.playlists.iter().find(|p| p.id == id).map_or("Playlist".into(), |p| p.name.replace('/', "-")),
             Pick::StorePreset => self.preset_name.replace('/', "-"),
-            Pick::Locate(id) => self.lib.tracks.get(&id).map_or(String::new(), |t| t.title.clone()),
+            Pick::Locate(id) => self.lib.tracks.get(&id).map_or(String::new(), |t| t.name().to_string()),
             _ => String::new(),
         };
         // Artwork is likely to be beside the episodes or songs.
@@ -1108,7 +1143,7 @@ impl App {
                 let ids: Vec<u32> = ids.into_iter().filter(|id| self.lib.tracks.get(id).is_some_and(|t| !t.removed)).collect();
                 let what = match ids[..] {
                     [] => return,
-                    [id] => format!("“{}”", self.lib.tracks[&id].title),
+                    [id] => format!("“{}”", self.lib.tracks[&id].name()),
                     _ => format!("{} items", text::thousands(ids.len())),
                 };
                 let (file, it) = if ids.len() == 1 { ("The file stays on your drive. Nothing is deleted there.", "it") } else { ("The files stay on your drive. Nothing is deleted there.", "them") };
@@ -1338,6 +1373,17 @@ impl App {
                 self.move_art(moved);
                 self.art.get_mut().none.clear();
                 self.changed();
+            }
+            Cmd::RenameFiles(list, turn) => self.rename_files(list, turn),
+            Cmd::Templates { extract, video, set } => {
+                let s = &mut self.lib.settings;
+                *match (extract, video) {
+                    (false, false) => &mut s.song_names,
+                    (false, true) => &mut s.video_names,
+                    (true, false) => &mut s.song_tags,
+                    (true, true) => &mut s.video_tags,
+                } = set;
+                self.unsaved = true;
             }
             Cmd::Untag(ids) => {
                 self.lib.untag(&ids);

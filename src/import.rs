@@ -163,7 +163,7 @@ pub fn m3u(lib: &mut Library, file: &Path) -> Result<(u32, usize, usize), String
 pub fn write_m3u(lib: &Library, playlist: &Playlist, roots: impl Fn(u32) -> PathBuf, file: &Path) -> Result<(), String> {
     let mut out = String::from("#EXTM3U\n");
     for t in playlist.tracks.iter().filter_map(|id| lib.tracks.get(id)) {
-        out += &format!("#EXTINF:{},{} - {}\n{}\n", t.millis / 1000, t.artist, t.title, roots(t.source).join(&t.path).display());
+        out += &format!("#EXTINF:{},{} - {}\n{}\n", t.millis / 1000, t.artist, t.name(), roots(t.source).join(&t.path).display());
     }
     std::fs::write(file, out).map_err(|e| format!("Cannot write {}: {e}", file.display()))
 }

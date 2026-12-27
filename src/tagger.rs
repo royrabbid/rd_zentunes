@@ -4,8 +4,8 @@ use crate::app::{App, Cmd};
 use crate::chrome::item;
 use crate::paint::{self, bold, cell, font, gradient, grey, BLUE, LINE, STRIPE, TEXT};
 use eframe::egui::{self, pos2, vec2, Align, Button, Color32, Id, Key, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
-use rd_zentunes::library::{Tags, Track};
-use rd_zentunes::tags::{self, Case, Field, Values};
+use rd_zentunes::library::{Settings, Tags, Track};
+use rd_zentunes::tags::{self, Case, Field, FileInfo, Reading, Templates, Values};
 use rd_zentunes::text;
 use std::collections::BTreeSet;
 
@@ -21,8 +21,24 @@ struct Row {
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     FromName,
+    Rename,
     Number,
     Replace,
+}
+
+enum Step {
+    /// The tags of every row.
+    Tags(Vec<Values>),
+    /// Files, with the paths to give back to them.
+    Names(Vec<(u32, String)>),
+}
+
+/// Why files are renamed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    New,
+    Undo,
+    Redo,
 }
 
 pub struct Form {
@@ -31,15 +47,18 @@ pub struct Form {
     any_tagged: bool,
     chosen: BTreeSet<usize>,
     anchor: usize,
-    /// What the table was before each step.
-    undo: Vec<Vec<Values>>,
-    redo: Vec<Vec<Values>>,
+    /// What each step has to put back.
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// The field being typed in: its letters are one step together.
     typing: Option<Field>,
     known: Vec<(Field, Vec<String>)>,
     tool: Option<Tool>,
-    template: String,
+    /// The templates being typed: for new names, and for tags from names.
+    template: [String; 2],
     spaces: bool,
+    /// Why files were not renamed.
+    problems: Vec<String>,
     from: String,
     find: String,
     with: String,
@@ -80,8 +99,10 @@ impl Form {
             typing: None,
             known,
             tool: None,
-            template: if video { "%2 %Dx%6 - %3" } else { "%6 - %3" }.into(),
-            spaces: true,
+            template: [false, true].map(|extract| templates(&app.lib.settings, extract, video).current().into()),
+            // Usual in the names of videos, but "Mr. Blue Sky" is a song.
+            spaces: video,
+            problems: Vec::new(),
             from: "1".into(),
             find: String::new(),
             with: String::new(),
@@ -97,17 +118,22 @@ impl Form {
     }
 
     fn step(&mut self) {
-        self.undo.push(self.rows.iter().map(|r| r.now.clone()).collect());
+        self.undo.push(Step::Tags(self.rows.iter().map(|r| r.now.clone()).collect()));
         self.redo.clear();
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
     }
 
-    fn go_back(&mut self, forward: bool) {
-        let Some(values) = (if forward { self.redo.pop() } else { self.undo.pop() }) else { return };
+    fn go_back(&mut self, forward: bool, out: &mut Vec<Cmd>) {
+        let values = match if forward { self.redo.pop() } else { self.undo.pop() } {
+            Some(Step::Tags(v)) => v,
+            // `renamed` notes the way back.
+            Some(Step::Names(list)) => return out.push(Cmd::RenameFiles(list, if forward { Turn::Redo } else { Turn::Undo })),
+            None => return,
+        };
         let now = self.rows.iter_mut().zip(values).map(|(r, v)| std::mem::replace(&mut r.now, v)).collect();
-        if forward { self.undo.push(now) } else { self.redo.push(now) }
+        if forward { self.undo.push(Step::Tags(now)) } else { self.redo.push(Step::Tags(now)) }
         self.typing = None;
     }
 
@@ -142,39 +168,48 @@ impl Form {
         if !ui.ctx().text_edit_focused() {
             let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
             if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
-                self.go_back(true);
+                self.go_back(true, out);
             } else if hit(Modifiers::COMMAND, Key::Z) {
-                self.go_back(false);
+                self.go_back(false, out);
             } else if hit(Modifiers::COMMAND, Key::A) {
                 self.chosen = (0..self.rows.len()).collect();
             }
         }
         let mut close = false;
-        self.toolbar(ui);
-        if let Some(t) = self.tool {
+        self.toolbar(ui, out);
+        let page = match self.tool {
+            Some(Tool::FromName) => Some(true),
+            Some(Tool::Rename) => Some(false),
+            _ => None,
+        };
+        if let Some(t) = self.tool.filter(|_| page.is_none()) {
             egui::Frame::NONE.fill(grey(44)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match t {
-                    Tool::FromName => self.from_name(ui),
                     Tool::Number => self.number(ui),
                     Tool::Replace => self.replace(ui),
+                    Tool::FromName | Tool::Rename => {}
                 }
             });
         }
         self.table(ui);
         ui.separator();
-        ui.horizontal_top(|ui| {
-            self.picture(ui, app, out);
-            ui.add_space(6.0);
-            self.editor(ui);
-        });
+        if let Some(extract) = page {
+            self.templates(ui, app, out, extract);
+        } else {
+            ui.horizontal_top(|ui| {
+                self.picture(ui, app, out);
+                ui.add_space(6.0);
+                self.editor(ui);
+            });
+        }
         ui.separator();
         ui.horizontal(|ui| {
             if self.any_tagged && ui.button("Use the Files' Tags").on_hover_text("Forget the changes made here, and read the tags from the files and their names again").clicked() {
                 out.push(Cmd::Untag(self.rows.iter().map(|r| r.id).collect()));
                 close = true;
             }
-            ui.label(RichText::new("Saved in your library. The files are not changed.").size(11.0).color(grey(135)));
+            ui.label(RichText::new("Tags are saved in your library, not in the files.").size(11.0).color(grey(135)));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let dirty = self.dirty();
                 let mut save = Button::new(RichText::new("   Save   ").color(Color32::WHITE));
@@ -199,15 +234,15 @@ impl Form {
         close
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) {
+    fn toolbar(&mut self, ui: &mut Ui, out: &mut Vec<Cmd>) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Tag Editor").font(bold(14.0)));
             ui.separator();
             if ui.add_enabled(!self.undo.is_empty(), Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
-                self.go_back(false);
+                self.go_back(false, out);
             }
             if ui.add_enabled(!self.redo.is_empty(), Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
-                self.go_back(true);
+                self.go_back(true, out);
             }
             ui.separator();
             if ui.button("Select All").clicked() {
@@ -216,16 +251,18 @@ impl Form {
             }
             let number = if self.video { "Number Episodes" } else { "Number Tracks" };
             for (t, label, tip) in [
-                (Tool::FromName, "Tags from Name", "Fill the tags from the file names"),
+                (Tool::FromName, "Tags from Name", "Fill the tags from the file names, with a template"),
+                (Tool::Rename, "Rename Files", "Name the files after their tags, with a template"),
                 (Tool::Number, number, "Number the chosen files in the order of the table"),
                 (Tool::Replace, "Replace", "Find and replace in the tags, or remove text from them"),
             ] {
                 if ui.selectable_label(self.tool == Some(t), label).on_hover_text(tip).clicked() {
+                    self.problems.clear();
                     self.tool = if self.tool == Some(t) { None } else { Some(t) };
                 }
             }
             ui.menu_button("Case", |ui| {
-                for c in Case::ALL {
+                for c in Case::ALL.into_iter().filter(|c| *c != Case::Keep) {
                     if ui.button(c.label()).clicked() {
                         self.change(|_, r| {
                             let mut v = r.now.clone();
@@ -253,53 +290,183 @@ impl Form {
 
     // ---- Tools
 
-    fn from_name(&mut self, ui: &mut Ui) {
+    /// The templates that make tags from names, or names from tags.
+    fn templates(&mut self, ui: &mut Ui, app: &App, out: &mut Vec<Cmd>, extract: bool) {
         let video = self.video;
-        ui.horizontal(|ui| {
-            ui.label("Template");
-            ui.add(egui::TextEdit::singleline(&mut self.template).desired_width(260.0).font(egui::TextStyle::Monospace));
-            ui.menu_button("Examples", |ui| {
-                let list: &[&str] = if video { &["%2 %Dx%6 - %3", "%2 S%DE%6 %3", "%2 - %6 - %3", "%6 - %3", "%2\\Season %D\\%6 - %3", "%3 (%4)"] } else { &["%6 - %3", "%1 - %3", "%6 - %1 - %3", "%1 - %2\\%6 - %3", "%1\\%2\\%6 - %3"] };
-                for t in list {
-                    if ui.button(RichText::new(*t).monospace()).clicked() {
-                        self.template = t.to_string();
-                        ui.close();
+        let mut set = templates(&app.lib.settings, extract, video).clone();
+        let was = set.clone();
+        let mut edit = std::mem::take(&mut self.template[extract as usize]);
+        ui.label(RichText::new(if extract { "Tags from Name" } else { "Rename Files" }).font(bold(13.0)));
+        ScrollArea::vertical().id_salt("templates").max_height(96.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_width(ui.available_width());
+            for (i, t) in set.list.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let name = format!("{} {t}", if i == set.default { "★" } else { "    " });
+                    if ui.selectable_label(*t == edit, name).clicked() {
+                        edit.clone_from(t);
                     }
+                    ui.label(RichText::new(in_words(t, extract, video)).size(11.5).color(grey(140)));
+                });
+            }
+        });
+        let at = set.list.iter().position(|t| *t == edit);
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut edit).desired_width(300.0).font(egui::TextStyle::Monospace));
+            if ui.add_enabled(at.is_none() && !edit.trim().is_empty(), Button::new("Add")).on_hover_text("Keep this template in the list").clicked() {
+                set.list.push(edit.clone());
+            }
+            if ui.add_enabled(at.is_some_and(|i| i != set.default), Button::new("Set Default")).on_hover_text("The one chosen when this opens").clicked() {
+                set.default = at.unwrap_or(0);
+            }
+            if ui.add_enabled(at.is_some() && set.list.len() > 1, Button::new("Delete")).on_hover_text("Take this template out of the list").clicked()
+                && let Some(i) = at
+            {
+                set.list.remove(i);
+                if set.default >= i && set.default > 0 {
+                    set.default -= 1;
+                }
+            }
+            egui::ComboBox::from_id_salt("case").width(150.0).selected_text(set.case.label()).show_ui(ui, |ui| {
+                for c in Case::ALL {
+                    ui.selectable_value(&mut set.case, c, c.label());
                 }
             });
-            ui.checkbox(&mut self.spaces, "Dots and _ become spaces");
-            let ok = tags::extract(&self.template, "").is_ok() && !self.chosen.is_empty();
-            if ui.add_enabled(ok, Button::new("Apply")).clicked() {
-                let (template, spaces) = (self.template.clone(), self.spaces);
-                self.change(|_, r| fill(&r.now, extract(&template, &r.path, spaces).ok().flatten().unwrap_or_default(), spaces));
-            }
-            if video && ui.button("Automatic").on_hover_text("Finds series, season and episode by itself, as when a video is first added").clicked() {
-                self.change(|_, r| fill(&r.now, tags::automatic(&r.path), false));
+            if extract {
+                ui.checkbox(&mut self.spaces, "Dots and _ are spaces");
             }
         });
-        ui.horizontal(|ui| {
-            for f in self.fields() {
-                if ui.small_button(format!("%{} {}", f.var(), f.label(video))).clicked() {
-                    self.template += &format!("%{}", f.var());
+        // What each letter stands for. A click adds it.
+        egui::Grid::new("key").num_columns(12).spacing(vec2(6.0, 3.0)).show(ui, |ui| {
+            for (i, (token, name)) in tokens(extract, video).into_iter().enumerate() {
+                if ui.add(Button::new(RichText::new(&token).monospace()).min_size(vec2(30.0, 0.0))).on_hover_text(format!("Add {name} to the template")).clicked() {
+                    edit.push_str(&token);
+                }
+                ui.label(RichText::new(name).size(11.5).color(grey(180)));
+                if i % 6 == 5 {
+                    ui.end_row();
                 }
             }
-            if ui.small_button("%% skip").on_hover_text("Text to leave out").clicked() {
-                self.template += "%%";
-            }
-            ui.label(RichText::new("\\ goes up to the folder").size(11.0).color(grey(140)));
         });
-        // What the first chosen file would get.
-        let Some(r) = self.chosen.first().map(|i| &self.rows[*i]) else { return };
-        let line = match extract(&self.template, &r.path, self.spaces) {
-            Err(e) => RichText::new(e).color(Color32::from_rgb(240, 150, 70)),
-            Ok(None) => RichText::new(format!("Does not match “{}”", name(&r.path))).color(Color32::from_rgb(240, 150, 70)),
-            Ok(Some(found)) => {
-                let v = fill(&Default::default(), found, self.spaces);
-                let list: Vec<String> = Field::ALL.into_iter().filter(|f| !v[*f as usize].is_empty()).map(|f| format!("{}: {}", f.label(video), v[f as usize])).collect();
-                RichText::new(list.join("    ")).color(BLUE)
+        if extract {
+            ui.label(RichText::new("[text]:%3 adds text before, %3:[text] after.   %6:-[Track] removes text.   \\ is the folder above, \\\\ skips a folder.").size(11.0).color(grey(140)));
+        }
+        let how = Reading { case: set.case, spaces: self.spaces };
+        let names = if extract { Vec::new() } else { self.new_names(app, &edit, set.case) };
+        let mut good = 0;
+        ScrollArea::vertical().id_salt("preview").max_height(96.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_width(ui.available_width());
+            for (n, i) in self.chosen.iter().enumerate().take(200) {
+                let path = &self.rows[*i].path;
+                let line = if extract {
+                    match tags::extract(&edit, path, how) {
+                        Err(e) => Err(e),
+                        Ok(None) => Err(format!("{}: does not match", name(path))),
+                        Ok(Some(v)) => Ok(v.iter().map(|(f, s)| format!("{}: {s}", f.label(video))).collect::<Vec<_>>().join("   |   ")),
+                    }
+                } else {
+                    names[n].1.clone().map_err(|e| format!("{}: {e}", name(path)))
+                };
+                good += usize::from(line.is_ok());
+                let text = match line {
+                    Ok(t) => RichText::new(t).color(BLUE),
+                    Err(e) => RichText::new(e).color(paint::WARN),
+                };
+                ui.add(egui::Label::new(text.size(12.0)).truncate());
             }
+            if self.chosen.is_empty() {
+                ui.label(RichText::new("Choose files above to see what they get").size(12.0).color(grey(140)));
+            }
+        });
+        for p in &self.problems {
+            ui.add(egui::Label::new(RichText::new(p).size(12.0).color(paint::WARN)).truncate());
+        }
+        ui.horizontal(|ui| {
+            let mut apply = false;
+            if extract {
+                apply = ui.add_enabled(good > 0, Button::new("Fill Tags")).on_hover_text("Puts them in the table above. Save keeps them.").clicked();
+                if apply {
+                    self.change(|_, r| fill(&r.now, tags::extract(&edit, &r.path, how).ok().flatten().unwrap_or_default()));
+                    self.tool = None;
+                }
+                if video && ui.button("Automatic").on_hover_text("Finds series, season and episode without a template, as when a video is first added").clicked() {
+                    self.change(|_, r| fill(&r.now, tags::automatic(&r.path)));
+                    self.tool = None;
+                }
+            } else if ui.add_enabled(good > 0, Button::new("Rename Files")).clicked() {
+                apply = true;
+                let (mut list, mut problems) = (Vec::new(), Vec::new());
+                for (i, new) in names {
+                    let r = &self.rows[i];
+                    match new {
+                        Ok(n) => list.push((r.id, beside(&r.path, &n))),
+                        Err(e) => problems.push(format!("{}: {e}", name(&r.path))),
+                    }
+                }
+                self.problems = problems;
+                out.push(Cmd::RenameFiles(list, Turn::New));
+            }
+            if apply && !set.list.contains(&edit) {
+                set.list.push(edit.clone());
+            }
+            if ui.button("Back").clicked() {
+                self.tool = None;
+            }
+            if !extract {
+                ui.label(RichText::new("This renames the files on the drive, at once. Undo gives them their old names back.").size(11.0).color(grey(150)));
+            }
+        });
+        self.template[extract as usize] = edit;
+        if set != was {
+            out.push(Cmd::Templates { extract, video, set });
+        }
+    }
+
+    /// The new names of the chosen files, by their rows.
+    fn new_names(&self, app: &App, template: &str, case: Case) -> Vec<(usize, Result<String, String>)> {
+        let one = |(n, i): (usize, &usize)| {
+            let r = &self.rows[*i];
+            let file = name(&r.path);
+            let stem = tags::stem(file);
+            let (bitrate, seconds) = app.lib.tracks.get(&r.id).map_or((0, 0), |t| (t.bitrate, t.millis / 1000));
+            let info = FileInfo { bitrate, seconds, index: n + 1, count: self.chosen.len(), stem: stem.into() };
+            (*i, tags::new_name(template, case, &r.now, &info, file[stem.len()..].trim_start_matches('.'), self.video))
         };
-        ui.add(egui::Label::new(line.size(12.0)).truncate());
+        self.chosen.iter().enumerate().map(one).collect()
+    }
+
+    /// What became of `Cmd::RenameFiles`: the files with their old and new
+    /// paths, and what went wrong with others.
+    pub fn renamed(&mut self, done: &[(u32, String, String)], errors: Vec<String>, turn: Turn) {
+        for (id, _, new) in done {
+            if let Some(r) = self.rows.iter_mut().find(|r| r.id == *id) {
+                r.path.clone_from(new);
+            }
+        }
+        if turn != Turn::New {
+            self.problems.clear();
+        }
+        self.problems.extend(errors);
+        let back = Step::Names(done.iter().map(|d| (d.0, d.1.clone())).collect());
+        if !done.is_empty() {
+            match turn {
+                Turn::New => {
+                    self.redo.clear();
+                    self.undo.push(back);
+                }
+                Turn::Undo => self.redo.push(back),
+                Turn::Redo => self.undo.push(back),
+            }
+        }
+        self.typing = None;
+        self.note = match (done.len(), self.problems.len()) {
+            (0, 0) => "The files already have these names".into(),
+            (n, 0) => format!("{n} renamed"),
+            (n, m) => format!("{n} renamed, {m} not"),
+        };
+        // The reasons are on the page for renaming.
+        self.tool = if self.problems.is_empty() { None } else { Some(Tool::Rename) };
     }
 
     fn number(&mut self, ui: &mut Ui) {
@@ -368,7 +535,11 @@ impl Form {
             x += w;
         }
         // Short for a few files, and never so tall that the fields do not fit.
-        let room = (ui.ctx().content_rect().height() - 500.0 - if self.tool.is_some() { 80.0 } else { 0.0 }).max(76.0);
+        let room = (ui.ctx().content_rect().height() - match self.tool {
+            None => 500.0,
+            Some(Tool::Number | Tool::Replace) => 580.0,
+            Some(_) => 640.0,
+        }).max(76.0);
         let height = (self.rows.len() as f32 * ROW).clamp(ROW * 3.0, room);
         let mut click = None;
         ui.add_space(-ui.spacing().item_spacing.y);
@@ -443,7 +614,7 @@ impl Form {
             ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
             let what = match first {
                 Some(t) if t.is_video() && !t.album.is_empty() => if t.disc > 0 { format!("{}, Season {}", t.album, t.disc) } else { t.album.clone() },
-                Some(t) if t.album.is_empty() => t.title.clone(),
+                Some(t) if t.album.is_empty() => t.name().to_string(),
                 Some(t) => t.album.clone(),
                 None => String::new(),
             };
@@ -498,6 +669,8 @@ impl Form {
         values.sort_unstable();
         values.dedup();
         let (mut text, hint) = match values[..] {
+            // Without a name tag, the list shows the file name.
+            [""] if f == Field::Title && self.chosen.len() == 1 => (String::new(), self.chosen.iter().map(|i| tags::stem(name(&self.rows[*i].path))).collect()),
             [one] => (one.to_string(), String::new()),
             [] => Default::default(),
             _ => (String::new(), format!("keep existing: {} values", values.len())),
@@ -535,7 +708,8 @@ impl Form {
                     });
                     ui.close();
                 }
-                if f != Field::Title && ui.button("Blank").clicked() {
+                let tip = if f == Field::Title { "The list then shows the file name" } else { "Without this tag" };
+                if ui.button("Blank").on_hover_text(tip).clicked() {
                     self.set(f, "");
                     ui.close();
                 }
@@ -561,14 +735,52 @@ fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or("")
 }
 
-/// With `spaces`, "%2 S%DE%6 %3" fits "Robots.S01E02.The.Move.mkv".
-fn extract(template: &str, path: &str, spaces: bool) -> Result<Option<Vec<(Field, String)>>, String> {
-    if !spaces {
-        return tags::extract(template, path);
+/// Another name in the same folder.
+fn beside(path: &str, name: &str) -> String {
+    path.rsplit_once('/').map_or(name.into(), |p| format!("{}/{name}", p.0))
+}
+
+fn templates(s: &Settings, extract: bool, video: bool) -> &Templates {
+    match (extract, video) {
+        (false, false) => &s.song_names,
+        (false, true) => &s.video_names,
+        (true, false) => &s.song_tags,
+        (true, true) => &s.video_tags,
     }
-    let (stem, end) = path.rsplit_once('.').unwrap_or((path, ""));
-    let plain = |s: &str| s.replace(['.', '_'], " ");
-    tags::extract(&plain(template), &format!("{}.{end}", plain(stem)))
+}
+
+/// Everything a template can have, with its meaning. Numbers first.
+fn tokens(extract: bool, video: bool) -> Vec<(String, &'static str)> {
+    let known = Field::ALL.into_iter().filter(|f| !(video && matches!(f, Field::AlbumArtist | Field::Composer)));
+    let mut v: Vec<(String, &str)> = known.map(|f| (format!("%{}", f.var()), f.label(video))).collect();
+    let more: &[(&str, &str)] = if extract { &[("%%", "Leave out"), ("\\", "Folder above")] } else { &[("%8", "Bitrate"), ("%9", "Duration"), ("%0", "File Number"), ("%F", "File Name")] };
+    v.extend(more.iter().map(|(t, n)| (t.to_string(), *n)));
+    v.sort_by_key(|(t, _)| match t.chars().nth(1) {
+        Some('0') => 10,
+        Some(c) if c.is_ascii_digit() => c as u32 - '0' as u32,
+        Some(c) if c.is_ascii_alphabetic() => c as u32,
+        _ => 1000,
+    });
+    v
+}
+
+/// A template in words: "%6 - %3" is "Track - Name".
+fn in_words(template: &str, extract: bool, video: bool) -> String {
+    let names = tokens(extract, video);
+    let (mut out, mut rest) = (String::new(), template);
+    while let Some(c) = rest.chars().next() {
+        match names.iter().find(|(t, _)| rest.get(..t.len()).is_some_and(|r| r.eq_ignore_ascii_case(t))) {
+            Some((t, name)) => {
+                out.push_str(if t == "\\" { " / " } else { name });
+                rest = &rest[t.len()..];
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
 }
 
 fn digits(s: &mut String) {
@@ -576,22 +788,10 @@ fn digits(s: &mut String) {
     s.truncate(4);
 }
 
-#[cfg(test)]
-#[test]
-fn dots_fit_spaces() {
-    let found = extract("%2 S%DE%6 %3", "A/Mr.Robot.S01E02.The_Move.mkv", true).unwrap().unwrap();
-    let found: Vec<&str> = found.iter().map(|f| f.1.as_str()).collect();
-    assert_eq!(found, ["Mr Robot", "1", "2", "The Move"]);
-    assert_eq!(extract("%2 S%DE%6 %3", "A/Mr.Robot.S01E02.The_Move.mkv", false), Ok(None));
-}
-
-fn fill(now: &Values, found: Vec<(Field, String)>, spaces: bool) -> Values {
+fn fill(now: &Values, found: Vec<(Field, String)>) -> Values {
     let mut v = now.clone();
-    for (f, s) in found {
-        let s = if spaces && !f.is_number() { tags::tidy(&s.replace(['.', '_'], " ")) } else { s };
-        if !s.is_empty() {
-            v[f as usize] = s;
-        }
+    for (f, s) in found.into_iter().filter(|x| !x.1.is_empty()) {
+        v[f as usize] = s;
     }
     v
 }
