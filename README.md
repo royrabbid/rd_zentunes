@@ -67,3 +67,7 @@ even if the music has moved to another drive.
 playlists, `player.rs` and `queue.rs` play. `app.rs` is the window's state;
 `chrome.rs`, `list.rs` and `covers.rs` draw it. `build-release.sh` runs
 the tests and builds; `deps.sh` installs what is missing.
+
+## License
+
+Free for everyone to use, change and share, under the [MIT License](LICENSE).
