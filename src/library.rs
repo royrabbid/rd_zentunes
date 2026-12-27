@@ -1,0 +1,490 @@
+//! Songs, playlists and settings, kept in one JSON file.
+use crate::sources::Source;
+use crate::text::{fold, now, sort_key};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+    pub id: u32,
+    pub source: u32,
+    /// Path inside the source.
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub genre: String,
+    pub composer: String,
+    pub year: u32,
+    pub track_no: u32,
+    pub track_total: u32,
+    pub disc: u32,
+    pub millis: u64,
+    pub bitrate: u32,
+    pub sample_rate: u32,
+    pub size: u64,
+    pub mtime: i64,
+    pub added: i64,
+    pub last_played: i64,
+    pub plays: u32,
+    pub rating: u8,
+    /// Its box in the list is not ticked: skipped when playing.
+    pub unchecked: bool,
+    /// The source is there but the file is not.
+    pub missing: bool,
+}
+
+impl Track {
+    pub fn file_name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or("")
+    }
+    pub fn folder(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |p| p.0)
+    }
+    pub fn kind(&self) -> String {
+        self.path.rsplit_once('.').map_or(String::new(), |p| p.1.to_uppercase())
+    }
+    /// Songs with the same key belong to the same album.
+    pub fn album_key(&self) -> String {
+        let by = if self.album.is_empty() {
+            fold(&self.artist)
+        } else if self.album_artist.is_empty() {
+            // No album artist: the folder keeps compilations together.
+            format!("{}/{}", self.source, self.folder())
+        } else {
+            fold(&self.album_artist)
+        };
+        format!("{}|{by}", fold(&self.album))
+    }
+    pub fn matches(&self, words: &[String]) -> bool {
+        words.is_empty() || {
+            let all = fold(&format!("{}\n{}\n{}\n{}\n{}", self.title, self.artist, self.album, self.album_artist, self.composer));
+            words.iter().all(|w| all.contains(w.as_str()))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Playlist {
+    pub id: u32,
+    pub name: String,
+    pub tracks: Vec<u32>,
+}
+
+/// Playlists that fill themselves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Auto {
+    RecentlyAdded,
+    MostPlayed,
+}
+
+impl Auto {
+    pub const ALL: [Auto; 2] = [Auto::RecentlyAdded, Auto::MostPlayed];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Auto::RecentlyAdded => "Recently Added",
+            Auto::MostPlayed => "Top 25 Most Played",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Col {
+    Name,
+    Time,
+    Artist,
+    Album,
+    Genre,
+    Rating,
+    Plays,
+    Year,
+    Track,
+    Source,
+    AlbumArtist,
+    Composer,
+    BitRate,
+    Size,
+    Kind,
+    Added,
+    LastPlayed,
+}
+
+impl Col {
+    pub const ALL: [Col; 17] = [
+        Col::Name, Col::Time, Col::Artist, Col::Album, Col::Genre, Col::Rating, Col::Plays, Col::Year, Col::Track, Col::Source,
+        Col::AlbumArtist, Col::Composer, Col::BitRate, Col::Size, Col::Kind, Col::Added, Col::LastPlayed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Col::Name => "Name",
+            Col::Time => "Time",
+            Col::Artist => "Artist",
+            Col::Album => "Album",
+            Col::Genre => "Genre",
+            Col::Rating => "Rating",
+            Col::Plays => "Plays",
+            Col::Year => "Year",
+            Col::Track => "Track #",
+            Col::Source => "Source",
+            Col::AlbumArtist => "Album Artist",
+            Col::Composer => "Composer",
+            Col::BitRate => "Bit Rate",
+            Col::Size => "Size",
+            Col::Kind => "Kind",
+            Col::Added => "Date Added",
+            Col::LastPlayed => "Last Played",
+        }
+    }
+    pub fn default_width(self) -> f32 {
+        match self {
+            Col::Name => 210.0,
+            Col::Artist | Col::Album | Col::AlbumArtist => 160.0,
+            Col::Genre | Col::Source => 100.0,
+            Col::Composer | Col::Added | Col::LastPlayed => 120.0,
+            Col::Rating => 86.0,
+            Col::BitRate | Col::Size => 74.0,
+            _ => 56.0,
+        }
+    }
+    pub fn right_aligned(self) -> bool {
+        matches!(self, Col::Time | Col::Plays | Col::Year | Col::BitRate | Col::Size)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
+    #[default]
+    List,
+    AlbumList,
+    Grid,
+    CoverFlow,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub volume: f32,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub view: View,
+    pub browser: bool,
+    pub artwork: bool,
+    pub columns: Vec<(Col, f32)>,
+    pub sort: (Col, bool),
+    pub grid_size: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            volume: 0.8,
+            shuffle: false,
+            repeat: Repeat::Off,
+            view: View::List,
+            browser: true,
+            artwork: true,
+            columns: Col::ALL[..10].iter().filter(|c| **c != Col::Track).map(|c| (*c, c.default_width())).collect(),
+            sort: (Col::Artist, true),
+            grid_size: 140.0,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct File {
+    version: u32,
+    next_id: u32,
+    settings: Settings,
+    sources: Vec<Source>,
+    playlists: Vec<Playlist>,
+    tracks: Vec<Track>,
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub settings: Settings,
+    pub sources: Vec<Source>,
+    pub playlists: Vec<Playlist>,
+    pub tracks: HashMap<u32, Track>,
+    next_id: u32,
+}
+
+/// Songs of one album, in order.
+#[derive(Clone, Debug)]
+pub struct Album {
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    pub tracks: Vec<u32>,
+}
+
+impl Library {
+    pub fn new_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn load(path: &Path) -> Result<Library, String> {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Library::default()),
+            Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+        };
+        let f: File = serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let top = f.sources.iter().map(|s| s.id).chain(f.playlists.iter().map(|p| p.id)).chain(f.tracks.iter().map(|t| t.id)).max();
+        Ok(Library {
+            next_id: f.next_id.max(top.unwrap_or(0)),
+            settings: f.settings,
+            sources: f.sources,
+            playlists: f.playlists,
+            tracks: f.tracks.into_iter().map(|t| (t.id, t)).collect(),
+        })
+    }
+
+    /// Writes a new file first, so a crash cannot leave half a library.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        #[derive(Serialize)]
+        struct Out<'a> {
+            version: u32,
+            next_id: u32,
+            settings: &'a Settings,
+            sources: &'a [Source],
+            playlists: &'a [Playlist],
+            tracks: Vec<&'a Track>,
+        }
+        let mut tracks: Vec<&Track> = self.tracks.values().collect();
+        tracks.sort_unstable_by_key(|t| t.id);
+        let out = Out { version: 1, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = path.with_extension("json.new");
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&serde_json::to_vec(&out)?)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)
+        };
+        write().map_err(|e| format!("Cannot save {}: {e}", path.display()))
+    }
+
+    pub fn source(&self, id: u32) -> Option<&Source> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    pub fn source_name(&self, id: u32) -> &str {
+        self.source(id).map_or("", |s| s.name.as_str())
+    }
+
+    /// Forgets a source, its songs, and their places in playlists.
+    pub fn remove_source(&mut self, id: u32) {
+        self.sources.retain(|s| s.id != id);
+        self.tracks.retain(|_, t| t.source != id);
+        for p in &mut self.playlists {
+            p.tracks.retain(|t| self.tracks.contains_key(t));
+        }
+    }
+
+    /// What the scanner needs to skip files that have not changed.
+    pub fn known(&self, source: u32) -> HashMap<String, (i64, u64)> {
+        let of = self.tracks.values().filter(|t| t.source == source);
+        of.map(|t| (t.path.clone(), (t.mtime, t.size))).collect()
+    }
+
+    /// Adds scanned songs, or updates their tags. Ratings, play counts and
+    /// playlists stay. A missing file that turns up elsewhere in the source
+    /// with the same name and size is the same song, moved.
+    pub fn merge(&mut self, source: u32, found: Vec<Track>) {
+        if self.source(source).is_none() {
+            return;
+        }
+        let mut by_path = HashMap::new();
+        let mut lost = HashMap::new();
+        for t in self.tracks.values().filter(|t| t.source == source) {
+            by_path.insert(t.path.clone(), t.id);
+            if t.missing {
+                lost.insert((t.file_name().to_string(), t.size), t.id);
+            }
+        }
+        for mut t in found {
+            let old = by_path.get(&t.path).copied().or_else(|| lost.remove(&(t.file_name().to_string(), t.size)));
+            t.source = source;
+            t.missing = false;
+            if let Some(o) = old.and_then(|id| self.tracks.get(&id)) {
+                (t.id, t.added, t.last_played, t.plays, t.rating, t.unchecked) = (o.id, o.added, o.last_played, o.plays, o.rating, o.unchecked);
+            } else {
+                t.id = self.new_id();
+                t.added = now();
+            }
+            by_path.insert(t.path.clone(), t.id);
+            self.tracks.insert(t.id, t);
+        }
+    }
+
+    /// Marks songs whose files were not there in a complete scan. Songs in
+    /// folders that could not be read are left alone. Nothing is deleted.
+    pub fn mark_missing(&mut self, source: u32, seen: &HashSet<String>, unreadable: &[String]) {
+        for t in self.tracks.values_mut().filter(|t| t.source == source) {
+            let unknown = unreadable.iter().any(|d| t.path.strip_prefix(d.as_str()).is_some_and(|r| d.is_empty() || r.starts_with('/')));
+            if !unknown {
+                t.missing = !seen.contains(&t.path);
+            }
+        }
+        self.join_moved(source);
+    }
+
+    /// A song that vanished, and an untouched one that appeared later with the
+    /// same name and size, are one file that was moved. Keeps the old song,
+    /// with its rating and playlists, at the new place.
+    fn join_moved(&mut self, source: u32) {
+        let listed: HashSet<u32> = self.playlists.iter().flat_map(|p| p.tracks.iter().copied()).collect();
+        let mut fresh: HashMap<(String, u64), u32> = HashMap::new();
+        let mut lost = Vec::new();
+        for t in self.tracks.values().filter(|t| t.source == source) {
+            if t.missing {
+                lost.push(t.id);
+            } else if t.plays == 0 && t.rating == 0 && !listed.contains(&t.id) {
+                fresh.insert((t.file_name().to_string(), t.size), t.id);
+            }
+        }
+        lost.sort_unstable();
+        for id in lost {
+            let old = self.tracks[&id].clone();
+            let key = (old.file_name().to_string(), old.size);
+            if fresh.get(&key).is_some_and(|new| *new > id) {
+                let new = self.tracks.remove(&fresh.remove(&key).unwrap()).unwrap();
+                self.tracks.insert(id, Track { id, added: old.added, last_played: old.last_played, plays: old.plays, rating: old.rating, unchecked: old.unchecked, ..new });
+            }
+        }
+    }
+
+    pub fn auto(&self, a: Auto) -> Vec<u32> {
+        let recent = now() - 14 * 86400;
+        let mut v: Vec<&Track> = self.tracks.values().filter(|t| !t.missing).filter(|t| match a {
+            Auto::RecentlyAdded => t.added > recent,
+            Auto::MostPlayed => t.plays > 0,
+        }).collect();
+        v.sort_by_cached_key(|t| {
+            let first = match a {
+                // Newest day first, with each album kept together.
+                Auto::RecentlyAdded => t.added / 86400,
+                Auto::MostPlayed => i64::from(t.plays),
+            };
+            (std::cmp::Reverse(first), album_order(t))
+        });
+        if a == Auto::MostPlayed {
+            v.truncate(25);
+        }
+        v.iter().map(|t| t.id).collect()
+    }
+
+    pub fn sort(&self, ids: &mut [u32], col: Col, ascending: bool) {
+        let t = |id: &u32| &self.tracks[id];
+        let num = |id: &u32| -> i64 {
+            let t = t(id);
+            match col {
+                Col::Time => t.millis as i64,
+                Col::Rating => i64::from(t.rating),
+                Col::Plays => i64::from(t.plays),
+                Col::Year => i64::from(t.year),
+                Col::Track => i64::from(t.disc) * 10_000 + i64::from(t.track_no),
+                Col::BitRate => i64::from(t.bitrate),
+                Col::Size => t.size as i64,
+                Col::Added => t.added,
+                Col::LastPlayed => t.last_played,
+                _ => 0,
+            }
+        };
+        let name = |id: &u32| -> String {
+            let t = t(id);
+            match col {
+                Col::Name => sort_key(&t.title),
+                Col::Artist => sort_key(&t.artist),
+                Col::Album => sort_key(&t.album),
+                Col::Genre => sort_key(&t.genre),
+                Col::Source => sort_key(self.source_name(t.source)),
+                Col::AlbumArtist => sort_key(if t.album_artist.is_empty() { &t.artist } else { &t.album_artist }),
+                Col::Composer => sort_key(&t.composer),
+                Col::Kind => t.kind(),
+                _ => String::new(),
+            }
+        };
+        ids.sort_by_cached_key(|id| album_order(t(id)));
+        if ascending {
+            ids.sort_by_cached_key(|id| (num(id), name(id)));
+        } else {
+            ids.sort_by_cached_key(|id| std::cmp::Reverse((num(id), name(id))));
+        }
+    }
+
+    /// Groups songs into albums, by artist and then title.
+    pub fn albums(&self, ids: &[u32]) -> Vec<Album> {
+        let mut groups: HashMap<String, Vec<u32>> = HashMap::new();
+        for id in ids {
+            groups.entry(self.tracks[id].album_key()).or_default().push(*id);
+        }
+        let mut albums: Vec<Album> = groups.into_iter().map(|(key, mut tracks)| {
+            tracks.sort_by_cached_key(|id| {
+                let t = &self.tracks[id];
+                (t.disc, t.track_no, t.path.clone())
+            });
+            let first = &self.tracks[&tracks[0]];
+            let artist = if !first.album_artist.is_empty() {
+                first.album_artist.clone()
+            } else if tracks.iter().all(|t| fold(&self.tracks[t].artist) == fold(&first.artist)) {
+                first.artist.clone()
+            } else {
+                "Various Artists".into()
+            };
+            let title = if first.album.is_empty() { "Unknown Album".into() } else { first.album.clone() };
+            Album { key, title, artist, tracks }
+        }).collect();
+        albums.sort_by_cached_key(|a| (sort_key(&a.artist), sort_key(&a.title), a.key.clone()));
+        albums
+    }
+
+    pub fn unique_playlist_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.playlists.iter().any(|p| p.name == n);
+        if !taken(base) {
+            return base.into();
+        }
+        (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap()
+    }
+}
+
+type AlbumOrder = (String, String, u32, u32, String);
+
+fn album_order(t: &Track) -> AlbumOrder {
+    let by = if t.album_artist.is_empty() { &t.artist } else { &t.album_artist };
+    (sort_key(by), sort_key(&t.album), t.disc, t.track_no, t.path.clone())
+}
+
+/// Where the library is kept. `RD_ZENTUNES_DIR` moves everything elsewhere.
+pub fn data_dir() -> PathBuf {
+    match std::env::var_os("RD_ZENTUNES_DIR") {
+        Some(d) => d.into(),
+        None => dirs::data_dir().unwrap_or_else(|| ".".into()).join("rd_zentunes"),
+    }
+}
+
+pub fn cache_dir() -> PathBuf {
+    match std::env::var_os("RD_ZENTUNES_DIR") {
+        Some(d) => PathBuf::from(d).join("cache"),
+        None => dirs::cache_dir().unwrap_or_else(|| ".".into()).join("rd_zentunes"),
+    }
+}
