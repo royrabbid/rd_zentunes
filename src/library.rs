@@ -41,8 +41,8 @@ pub struct Track {
     /// Its tags were changed here and are not in the file yet, or cannot be:
     /// reading the file again does not change them.
     pub tagged: bool,
-    /// Taken out of the library by the user. Remembered, so that a scan does
-    /// not add it again; its file is left alone.
+    /// Only in the files of older versions: `Source::hidden` replaced it.
+    #[serde(skip_serializing)]
     pub removed: bool,
     /// The source is there but the file is not.
     pub missing: bool,
@@ -88,7 +88,6 @@ impl Track {
     fn inherit(&mut self, old: &Track) {
         (self.id, self.added, self.last_played, self.plays) = (old.id, old.added, old.last_played, old.plays);
         (self.rating, self.unchecked, self.tagged) = (old.rating, old.unchecked, old.tagged);
-        self.removed = old.removed;
         // A new file name without a series says less than the old one did.
         let vague = self.is_video() && self.album.is_empty() && !old.album.is_empty();
         if old.tagged || vague {
@@ -376,13 +375,16 @@ impl Library {
             f.tracks.iter_mut().filter(|t| t.is_video() && (t.title.is_empty() || !t.tagged)).for_each(|t| t.mtime = 0);
         }
         let top = f.sources.iter().map(|s| s.id).chain(f.playlists.iter().map(|p| p.id)).chain(f.tracks.iter().map(|t| t.id)).max();
-        Ok(Library {
+        let mut lib = Library {
             next_id: f.next_id.max(top.unwrap_or(0)),
             settings: f.settings,
             sources: f.sources,
             playlists: f.playlists,
             tracks: f.tracks.into_iter().map(|t| (t.id, t)).collect(),
-        })
+        };
+        let removed: Vec<u32> = lib.tracks.values().filter(|t| t.removed).map(|t| t.id).collect();
+        lib.remove(&removed);
+        Ok(lib)
     }
 
     /// Writes a new file first, so a crash cannot leave half a library.
@@ -429,7 +431,7 @@ impl Library {
         let Some((id, way)) = found else {
             let id = self.new_id();
             let label = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
-            self.sources.push(Source { id, name: label, root: folder.into(), volume, only: Some(vec![name.into()]) });
+            self.sources.push(Source { id, name: label, root: folder.into(), volume, only: Some(vec![name.into()]), hidden: Vec::new() });
             return id;
         };
         if let Some(only) = self.sources.iter_mut().find(|s| s.id == id).and_then(|s| s.only.as_mut()).filter(|o| !o.iter().any(|f| f == name)) {
@@ -437,8 +439,24 @@ impl Library {
         }
         // Adding something that was removed puts it back.
         let path = if way.is_empty() { name.to_string() } else { format!("{way}/{name}") };
-        self.tracks.values_mut().filter(|t| t.source == id && t.path == path).for_each(|t| t.removed = false);
+        self.show(id, &path);
         id
+    }
+
+    /// Scans find this file again.
+    fn show(&mut self, source: u32, path: &str) {
+        self.sources.iter_mut().filter(|s| s.id == source).for_each(|s| s.hidden.retain(|h| h != path));
+    }
+
+    /// Adding a folder again brings back what was removed from it. Returns the
+    /// source it is in, which then needs a scan, if there was anything.
+    pub fn show_folder(&mut self, folder: &Path, volume: Option<&Volume>) -> Option<u32> {
+        self.sources.iter_mut().find_map(|s| {
+            let way = s.way_to(folder, volume)?;
+            let before = s.hidden.len();
+            s.hidden.retain(|h| !way.is_empty() && !h.strip_prefix(&way).is_some_and(|r| r.starts_with('/')));
+            (s.hidden.len() < before).then_some(s.id)
+        })
     }
 
     /// Moves the files added one by one from inside a new source into it, with
@@ -478,9 +496,9 @@ impl Library {
     /// playlists stay. A missing file that turns up elsewhere in the source
     /// with the same name and size is the same song, moved.
     pub fn merge(&mut self, source: u32, found: Vec<Track>) {
-        if self.source(source).is_none() {
-            return;
-        }
+        let Some(s) = self.source(source) else { return };
+        // Removed while the scan was reading it.
+        let hidden: HashSet<String> = s.hidden.iter().cloned().collect();
         let mut by_path = HashMap::new();
         let mut lost = HashMap::new();
         for t in self.tracks.values().filter(|t| t.source == source) {
@@ -489,7 +507,7 @@ impl Library {
                 lost.insert((t.file_name().to_string(), t.size), t.id);
             }
         }
-        for mut t in found {
+        for mut t in found.into_iter().filter(|t| !hidden.contains(&t.path)) {
             let old = by_path.get(&t.path).copied().or_else(|| lost.remove(&(t.file_name().to_string(), t.size)));
             t.source = source;
             t.missing = false;
@@ -508,15 +526,12 @@ impl Library {
     /// folders that could not be read are left alone. Nothing is deleted.
     /// Returns the albums and seasons that got another key, as `join_moved`.
     pub fn mark_missing(&mut self, source: u32, seen: &HashSet<String>, unreadable: &[String]) -> Vec<(String, String)> {
-        // Removed, and gone since before this scan: forgotten. If one stayed, it
-        // could make a new file with another name disappear from the library.
-        self.tracks.retain(|_, t| !(t.source == source && t.missing && t.removed));
-        for t in self.tracks.values_mut().filter(|t| t.source == source) {
-            let unknown = unreadable.iter().any(|d| t.path.strip_prefix(d.as_str()).is_some_and(|r| d.is_empty() || r.starts_with('/')));
-            if !unknown {
-                t.missing = !seen.contains(&t.path);
-            }
+        let unknown = |path: &str| unreadable.iter().any(|d| path.strip_prefix(d.as_str()).is_some_and(|r| d.is_empty() || r.starts_with('/')));
+        for t in self.tracks.values_mut().filter(|t| t.source == source && !unknown(&t.path)) {
+            t.missing = !seen.contains(&t.path);
         }
+        // A removed file that is gone from the drive needs no hiding.
+        self.sources.iter_mut().filter(|s| s.id == source).for_each(|s| s.hidden.retain(|h| seen.contains(h) || unknown(h)));
         self.join_moved()
     }
 
@@ -538,7 +553,7 @@ impl Library {
             for t in self.tracks.values().filter(|t| !renamed || t.mtime > 0) {
                 if t.missing {
                     lost.entry(key(t)).or_default().push(t.id);
-                } else if t.plays == 0 && t.rating == 0 && !t.tagged && !t.removed && !listed.contains(&t.id) {
+                } else if t.plays == 0 && t.rating == 0 && !t.tagged && !listed.contains(&t.id) {
                     fresh.entry(key(t)).or_default().push(t.id);
                 }
             }
@@ -577,6 +592,7 @@ impl Library {
         }
         new.inherit(&old);
         new.missing = false;
+        self.show(new.source, &new.path);
         let keys = (old.album_key(), new.album_key());
         self.tracks.insert(id, new);
         (keys.0 != keys.1).then_some(keys)
@@ -594,6 +610,7 @@ impl Library {
                 self.tracks.remove(&gone);
                 self.playlists.iter_mut().for_each(|p| p.tracks.retain(|t| *t != gone));
             }
+            source.iter().for_each(|s| self.show(*s, path));
             let Some(t) = self.tracks.get_mut(id) else { continue };
             let (key, old) = (t.album_key(), std::mem::replace(&mut t.path, path.clone()));
             // The tags of a video came from its old name: they stay.
@@ -653,32 +670,31 @@ impl Library {
     }
 
     /// Takes songs and videos out of the library and its playlists. Never
-    /// touches their files.
-    pub fn remove(&mut self, ids: &[u32]) {
-        // Without a file there is nothing to keep out of the library: if the
-        // file comes back, it is loaded like a new one.
-        self.tracks.retain(|id, t| !(t.missing && ids.contains(id)));
-        for id in ids {
-            if let Some(t) = self.tracks.get_mut(id) {
-                t.removed = true;
+    /// touches their files. Returns the sources that had no other files, which
+    /// are gone as well.
+    pub fn remove(&mut self, ids: &[u32]) -> Vec<u32> {
+        let ids: HashSet<u32> = ids.iter().copied().collect();
+        for t in ids.iter().filter_map(|id| self.tracks.remove(id)) {
+            let Some(s) = self.sources.iter_mut().find(|s| s.id == t.source) else { continue };
+            match &mut s.only {
+                Some(only) => only.retain(|n| *n != t.path),
+                // Without a file there is nothing to keep out: if it comes
+                // back, it is loaded like a new one.
+                None if t.missing => {}
+                None => s.hidden.push(t.path),
             }
         }
         for p in &mut self.playlists {
             p.tracks.retain(|t| !ids.contains(t));
         }
-    }
-
-    pub fn put_back(&mut self, ids: &[u32]) {
-        for id in ids {
-            if let Some(t) = self.tracks.get_mut(id) {
-                t.removed = false;
-            }
-        }
+        let empty: Vec<u32> = self.sources.iter().filter(|s| s.only.as_ref().is_some_and(Vec::is_empty)).map(|s| s.id).collect();
+        self.sources.retain(|s| !empty.contains(&s.id));
+        empty
     }
 
     pub fn auto(&self, a: Auto) -> Vec<u32> {
         let recent = now() - 14 * 86400;
-        let mut v: Vec<&Track> = self.tracks.values().filter(|t| !t.missing && !t.removed).filter(|t| match a {
+        let mut v: Vec<&Track> = self.tracks.values().filter(|t| !t.missing).filter(|t| match a {
             Auto::RecentlyAdded => t.added > recent,
             Auto::MostPlayed => t.plays > 0,
         }).collect();

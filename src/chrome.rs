@@ -68,7 +68,7 @@ impl App {
                 item(ui, out, "Select None", "", one.is_some(), Cmd::Select(Vec::new()));
                 ui.separator();
                 item(ui, out, "Remove from Playlist", "Delete", one.is_some() && matches!(self.nav, Nav::Playlist(_)), Cmd::RemoveFromPlaylist);
-                item(ui, out, "Remove from Library…", if matches!(self.nav, Nav::Playlist(_)) { "" } else { "Delete" }, one.is_some() && self.nav != Nav::Removed, Cmd::AskRemove(picked.clone()));
+                item(ui, out, "Remove from Library…", if matches!(self.nav, Nav::Playlist(_)) { "" } else { "Delete" }, one.is_some(), Cmd::AskRemove(picked.clone()));
                 ui.separator();
                 item(ui, out, "Preferences…", "Ctrl+,", true, Cmd::Preferences);
             });
@@ -285,10 +285,7 @@ impl App {
             header(ui, "LIBRARY");
             self.entry(ui, Nav::All, "Music", out);
             self.entry(ui, Nav::Videos, "Videos", out);
-            if self.nav == Nav::Removed || self.lib.tracks.values().any(|t| t.removed && !t.missing) {
-                self.entry(ui, Nav::Removed, "Removed", out);
-            }
-            let lost = self.lib.tracks.values().filter(|t| t.missing && !t.removed).count();
+            let lost = self.lib.tracks.values().filter(|t| t.missing).count();
             if self.nav == Nav::NotFound || lost > 0 {
                 self.entry(ui, Nav::NotFound, &format!("Not Found ({lost})"), out);
             }
@@ -359,10 +356,6 @@ impl App {
                 let tone = ink;
                 p.circle_stroke(icon, 5.5, Stroke::new(1.4, tone));
                 p.text(icon, Align2::CENTER_CENTER, "?", bold(9.0), tone);
-            }
-            Nav::Removed => {
-                p.circle_stroke(icon, 5.5, Stroke::new(1.4, tone));
-                p.hline(icon.x - 2.8..=icon.x + 2.8, icon.y, Stroke::new(1.4, tone));
             }
             Nav::Source(_) => paint::drive(p, icon, tone, connected),
             Nav::Auto(_) => paint::gear(p, icon, tone),

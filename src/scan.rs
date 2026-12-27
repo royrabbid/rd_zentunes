@@ -46,6 +46,7 @@ pub fn start(source: Source, root: PathBuf, known: HashMap<String, (i64, u64)>, 
 pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, stop: &AtomicBool, tx: &Sender<Msg>, wake: &dyn Fn()) {
     let id = source.id;
     let inner = |p: &Path| p.strip_prefix(root).ok().and_then(|p| p.to_str()).map(str::to_string);
+    let hidden: HashSet<&str> = source.hidden.iter().map(String::as_str).collect();
     let mut seen = HashSet::new();
     let mut unreadable = Vec::new();
     let mut batch = Vec::new();
@@ -72,6 +73,10 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
         }
         let Some(rel) = inner(path) else { continue };
         if source.only.as_ref().is_some_and(|o| !o.contains(&rel)) {
+            continue;
+        }
+        if hidden.contains(rel.as_str()) {
+            seen.insert(rel);
             continue;
         }
         let Ok(meta) = entry.metadata() else {

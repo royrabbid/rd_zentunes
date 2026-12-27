@@ -28,6 +28,10 @@ pub struct Source {
     /// Only these files of the folder, for files added one by one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<String>>,
+    /// Files that were removed from the library. They are still in the folder,
+    /// and scans pass over them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -214,7 +218,7 @@ mod tests {
     #[test]
     fn overlap() {
         let v = |i: &str| Volume { key: "uuid:USB".into(), inner: i.into() };
-        let s = Source { id: 1, name: "x".into(), root: "/a/music".into(), volume: Some(v("/music")), only: None };
+        let s = Source { id: 1, name: "x".into(), root: "/a/music".into(), volume: Some(v("/music")), only: None, hidden: Vec::new() };
         assert_eq!(s.way_to(Path::new("/z"), Some(&v("/music/rock/a"))).as_deref(), Some("rock/a"));
         assert_eq!(s.way_from(Path::new("/z"), Some(&v("/"))).as_deref(), Some("music"));
         assert_eq!(s.way_to(Path::new("/z"), Some(&v("/music2"))), None);

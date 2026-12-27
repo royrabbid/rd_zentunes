@@ -25,8 +25,6 @@ pub enum Nav {
     /// All music.
     All,
     Videos,
-    /// What the user took out of the library.
-    Removed,
     /// Songs and videos whose files are gone.
     NotFound,
     Source(u32),
@@ -67,7 +65,6 @@ pub enum Cmd {
     AskRemove(Vec<u32>),
     /// From the library only. The files stay.
     Remove(Vec<u32>),
-    PutBack(Vec<u32>),
     MoveTo(Vec<u32>, usize),
     Go(Nav),
     View(View),
@@ -471,7 +468,7 @@ impl App {
     /// Finds artwork that was put into the folders of seasons.
     fn look_for_art(&self, source: u32) {
         let mut seasons = HashMap::new();
-        for t in self.lib.tracks.values().filter(|t| t.source == source && t.is_video() && !t.album.is_empty() && !t.removed && !t.missing) {
+        for t in self.lib.tracks.values().filter(|t| t.source == source && t.is_video() && !t.album.is_empty() && !t.missing) {
             if let std::collections::hash_map::Entry::Vacant(e) = seasons.entry(t.album_key())
                 && let Some(p) = self.path(t)
             {
@@ -490,13 +487,22 @@ impl App {
 
     fn add_source(&mut self, root: PathBuf) {
         let volume = sources::volume_of(&root);
+        if let Some(id) = self.lib.show_folder(&root, volume.as_ref()) {
+            // One that is running still passes over these files: it starts over.
+            self.stop_scan(id);
+            self.rescan(id);
+            self.nav = Nav::Source(id);
+            self.reset_view();
+            self.changed();
+            return;
+        }
         if let Some(s) = self.lib.sources.iter().filter(|s| s.only.is_none()).find(|s| s.overlaps(&root, volume.as_ref())) {
             let text = format!("“{}” already covers {}, or is inside it.\n\nEach song should come from only one source.", s.name, root.display());
             self.dialog = Some(Dialog::Message("This folder is already in your library".into(), text));
             return;
         }
         let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let source = Source { id: self.lib.new_id(), name, root, volume, only: None };
+        let source = Source { id: self.lib.new_id(), name, root, volume, only: None, hidden: Vec::new() };
         self.nav = Nav::Source(source.id);
         self.lib.sources.push(source.clone());
         for old in self.lib.absorb(&source) {
@@ -667,8 +673,7 @@ impl App {
     fn leave_empty(&mut self) {
         let mut all = self.lib.tracks.values();
         let empty = match self.nav {
-            Nav::Removed => !all.any(|t| t.removed && !t.missing),
-            Nav::NotFound => !all.any(|t| t.missing && !t.removed),
+            Nav::NotFound => !all.any(|t| t.missing),
             _ => false,
         };
         if empty {
@@ -742,11 +747,10 @@ impl App {
         self.stale = false;
         let lib = &self.lib;
         let mut ids: Vec<u32> = match self.nav {
-            Nav::All => lib.tracks.values().filter(|t| !t.missing && !t.removed && !t.is_video()).map(|t| t.id).collect(),
-            Nav::Videos => lib.tracks.values().filter(|t| !t.missing && !t.removed && t.is_video()).map(|t| t.id).collect(),
-            Nav::Source(s) => lib.tracks.values().filter(|t| t.source == s && !t.missing && !t.removed).map(|t| t.id).collect(),
-            Nav::Removed => lib.tracks.values().filter(|t| t.removed && !t.missing).map(|t| t.id).collect(),
-            Nav::NotFound => lib.tracks.values().filter(|t| t.missing && !t.removed).map(|t| t.id).collect(),
+            Nav::All => lib.tracks.values().filter(|t| !t.missing && !t.is_video()).map(|t| t.id).collect(),
+            Nav::Videos => lib.tracks.values().filter(|t| !t.missing && t.is_video()).map(|t| t.id).collect(),
+            Nav::Source(s) => lib.tracks.values().filter(|t| t.source == s && !t.missing).map(|t| t.id).collect(),
+            Nav::NotFound => lib.tracks.values().filter(|t| t.missing).map(|t| t.id).collect(),
             Nav::Auto(a) => lib.auto(a),
             Nav::Playlist(p) => lib.playlists.iter().find(|x| x.id == p).map(|p| p.tracks.clone()).unwrap_or_default(),
         };
@@ -990,7 +994,7 @@ impl App {
 
     /// Connected, and something here can play it.
     fn playable(&self, t: &Track) -> bool {
-        !t.removed && self.available(t) && (self.player.video.is_some() || !t.is_video())
+        self.available(t) && (self.player.video.is_some() || !t.is_video())
     }
 
     fn set_fullscreen(&mut self, on: bool) {
@@ -1020,9 +1024,6 @@ impl App {
             };
             self.dialog = Some(Dialog::Message(format!("“{}” cannot be played", t.name()), why));
             return;
-        }
-        if t.removed {
-            return; // put it back first
         }
         if !self.playable(t) {
             let why = "Videos are played by libmpv, and it is not installed.\n\nClose the app and open it again with run.sh, which installs it. Or install the package yourself: libmpv1 or libmpv2 on Ubuntu, mpv-libs on Fedora, mpv on Arch.";
@@ -1261,14 +1262,14 @@ impl App {
                 }
             }
             Cmd::AskRemove(ids) => {
-                let ids: Vec<u32> = ids.into_iter().filter(|id| self.lib.tracks.get(id).is_some_and(|t| !t.removed)).collect();
+                let ids: Vec<u32> = ids.into_iter().filter(|id| self.lib.tracks.contains_key(id)).collect();
                 let what = match ids[..] {
                     [] => return,
                     [id] => format!("“{}”", self.lib.tracks[&id].name()),
                     _ => format!("{} items", text::thousands(ids.len())),
                 };
                 let (file, it) = if ids.len() == 1 { ("The file stays on your drive. Nothing is deleted there.", "it") } else { ("The files stay on your drive. Nothing is deleted there.", "them") };
-                let text = format!("{file}\n\nThis takes {it} out of the library and your playlists. You can bring {it} back from “Removed” in the sidebar.");
+                let text = format!("{file}\n\nThis takes {it} out of the library and your playlists, with the ratings you gave {it}. To have {it} in the library again, add the file or its folder again.");
                 let text = if ids.iter().all(|id| self.lib.tracks[id].missing) {
                     let file = if ids.len() == 1 { "Its file was" } else { "Their files were" };
                     format!("{file} not found. This takes {it} out of the library and your playlists, with the tags and ratings you gave {it}.\n\nIf a file comes back, it is loaded again as a new one.")
@@ -1278,15 +1279,17 @@ impl App {
                 self.dialog = Some(Dialog::Confirm(format!("Remove {what} from the library?"), text, "Remove from Library", Cmd::Remove(ids)));
             }
             Cmd::Remove(ids) => {
-                self.lib.remove(&ids);
+                for source in self.lib.remove(&ids) {
+                    self.stop_scan(source);
+                    self.watches.remove(&source);
+                    if self.nav == Nav::Source(source) {
+                        self.nav = if self.videos { Nav::Videos } else { Nav::All };
+                        self.reset_view();
+                    }
+                }
                 if self.playing.is_some_and(|p| ids.contains(&p)) {
                     self.halt();
                 }
-                self.leave_empty();
-                self.changed();
-            }
-            Cmd::PutBack(ids) => {
-                self.lib.put_back(&ids);
                 self.leave_empty();
                 self.changed();
             }

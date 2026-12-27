@@ -398,11 +398,6 @@ impl App {
         let Some(&first) = ids.first() else { return };
         let ready = ids.iter().any(|id| self.available(&self.lib.tracks[id]));
         let ids = ids.to_vec();
-        if self.nav == Nav::Removed {
-            item(ui, out, "Put Back in Library", "", true, Cmd::PutBack(ids));
-            item(ui, out, "Show in File Manager", "", ready, Cmd::Reveal(first));
-            return;
-        }
         if self.lib.tracks[&first].missing {
             item(ui, out, "Locate…", "", true, Cmd::Pick(crate::app::Pick::Locate(first)));
             ui.separator();

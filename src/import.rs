@@ -37,7 +37,7 @@ impl<'a> Finder<'a> {
     fn new(lib: &'a Library) -> Self {
         let mut by_file: HashMap<String, Vec<u32>> = HashMap::new();
         let mut by_tags = HashMap::new();
-        let mut all: Vec<&Track> = lib.tracks.values().filter(|t| !t.removed).collect();
+        let mut all: Vec<&Track> = lib.tracks.values().collect();
         all.sort_by_key(|t| (t.missing, t.id));
         for t in all {
             by_file.entry(fold(t.file_name())).or_default().push(t.id);

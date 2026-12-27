@@ -1,8 +1,11 @@
 #!/bin/bash
-# Starts the release build. If something it needs is missing, installs only
-# that. Without a build, run.sh makes one first.
+# Starts the release build, or else the installed app. If something it needs
+# is missing, installs only that. Without both, run.sh makes a build first.
 project="$(dirname "$(dirname "$(readlink -f "$0")")")"
 app="$project/target/release/rd_zentunes"
+# Without a build, the copy made by install.sh does the same.
+installed="$HOME/.local/bin/rd_zentunes"
+[ ! -x "$app" ] && [ -x "$installed" ] && exec "$installed" "$@"
 . "$project/deps.sh"
 if [ ! -x "$app" ] || ! libs_ok; then
     exec "$project/run.sh" "$@"

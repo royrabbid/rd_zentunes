@@ -116,8 +116,8 @@ season and it is the only picture there, any name will do. Press `F5` to see it 
 
 Right-click songs or videos and choose **Remove from Library…**, or press `Delete`.
 **The files are never deleted from your drive**: the items only leave the library and
-your playlists, and later scans do not add them again. They are listed under **Removed**
-in the sidebar, where a right-click puts them back.
+your playlists, and later scans do not add them again. To have them back, add the file or
+its folder again.
 
 ## Tags
 

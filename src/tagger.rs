@@ -78,7 +78,7 @@ impl Form {
         }
         let video = tracks.iter().all(|t| t.is_video());
         let known = [Field::Artist, Field::Album, Field::AlbumArtist, Field::Genre, Field::Composer].into_iter().map(|f| {
-            let same = app.lib.tracks.values().filter(|t| t.is_video() == video && !t.removed);
+            let same = app.lib.tracks.values().filter(|t| t.is_video() == video);
             let mut names: Vec<String> = same.map(|t| match f {
                 Field::Artist => &t.artist,
                 Field::Album => &t.album,
