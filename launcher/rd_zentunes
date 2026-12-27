@@ -1,0 +1,10 @@
+#!/bin/bash
+# Starts the release build. Without one, or without the sound library,
+# run.sh installs what is missing and builds it first.
+project="$(dirname "$(dirname "$(readlink -f "$0")")")"
+app="$project/target/release/rd_zentunes"
+libs="$({ ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null)"
+if [ ! -x "$app" ] || [[ "$libs" != *libasound.so.2* ]]; then
+    exec "$project/run.sh" "$@"
+fi
+exec "$app" "$@"

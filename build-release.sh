@@ -11,6 +11,7 @@ cargo test --quiet --release
 
 echo "Building the release..."
 cargo build --release
+./launcher/make-shortcut.sh
 
 echo "Done: ${CARGO_TARGET_DIR:-$PWD/target}/release/rd_zentunes"
 echo "To add it to the app launcher, or update it there: ./install.sh"

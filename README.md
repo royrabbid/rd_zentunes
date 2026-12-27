@@ -16,6 +16,10 @@ If Git is missing, install it first: `sudo apt install git`.
 It then builds and opens the app. The first run needs the Internet, may ask for your
 password, and takes a few minutes. After that it starts straight away.
 
+The first run also creates a shortcut with the app's icon,
+`launcher/rd_zentunes.desktop`. Double-click it to start the app. If you move the
+folder, run `./launcher/make-shortcut.sh`.
+
 To add the app to your app launcher, run `./install.sh`. To remove it, run
 `./install.sh --uninstall`; your library and settings are kept.
 
