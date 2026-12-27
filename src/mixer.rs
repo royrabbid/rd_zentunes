@@ -1,6 +1,6 @@
 //! The equalizer's window: one curve that is drawn, heard and dragged.
 use crate::app::{App, Cmd, Pick};
-use crate::paint::{self, bold, font, gradient, grey, BLUE};
+use crate::paint::{self, bold, font, gradient, grey, accent};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
 use rd_zentunes::eq::{self, Eq, PRESETS, RANGE};
 
@@ -47,7 +47,7 @@ impl App {
             let (r, resp) = ui.allocate_exact_size(vec2(40.0, 20.0), Sense::click());
             let on = ui.ctx().animate_bool(Id::unique("eq on"), eq.on);
             let p = ui.painter();
-            p.rect_filled(r, 10.0, grey(58).lerp_to_gamma(Color32::from_rgb(58, 118, 200), on));
+            p.rect_filled(r, 10.0, grey(58).lerp_to_gamma(paint::filled(), on));
             p.circle_filled(pos2(egui::lerp(r.left() + 10.0..=r.right() - 10.0, on), r.center().y), 7.5, grey(235));
             if resp.on_hover_text("Turn the equalizer on or off").clicked() {
                 eq.on ^= true;
@@ -144,7 +144,7 @@ impl App {
         for (i, b) in bars.iter().enumerate().filter(|(_, b)| **b > 0.005) {
             let left = area.left() + step * i as f32;
             let bar = Rect::from_min_max(pos2(left + 0.7, area.bottom() - area.height() * b), pos2(left + step - 0.7, area.bottom()));
-            gradient(&p, bar, 0.0, Color32::from_rgb(52, 112, 128), Color32::from_rgb(30, 54, 70));
+            gradient(&p, bar, 0.0, accent().lerp_to_gamma(Color32::BLACK, 0.45), accent().lerp_to_gamma(Color32::BLACK, 0.75));
         }
         if bars.iter().any(|b| *b > 0.0) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
@@ -195,7 +195,7 @@ impl App {
         // The curve shown is the one the filters really make.
         let shown = Eq { on: true, auto: false, preamp: 0.0, ..eq.clone() };
         let line: Vec<egui::Pos2> = eq::design(&shown, 48000.0).curve(240).into_iter().map(|(f, db)| pos2(x(f), y((db as f32).clamp(-RANGE - 2.0, RANGE + 2.0)))).collect();
-        let color = if eq.on { BLUE } else { grey(110) };
+        let color = if eq.on { accent() } else { grey(110) };
         let zero = y(0.0);
         let mut fill = egui::Mesh::default();
         for (i, v) in line.iter().enumerate() {
@@ -240,5 +240,5 @@ fn knob(p: &egui::Painter, c: egui::Pos2, on: bool, hot: bool) {
     let k = if hot { 25 } else { 0 };
     gradient(p, r, 4.0, grey(if on { 230 } else { 150 } + k), grey(if on { 150 } else { 95 } + k));
     p.rect_stroke(r, 4.0, Stroke::new(1.0, grey(14)), StrokeKind::Outside);
-    p.hline(r.left() + 4.0..=r.right() - 4.0, c.y, Stroke::new(1.6, if on { paint::BLUE.lerp_to_gamma(Color32::BLACK, 0.35) } else { grey(60) }));
+    p.hline(r.left() + 4.0..=r.right() - 4.0, c.y, Stroke::new(1.6, if on { paint::accent().lerp_to_gamma(Color32::BLACK, 0.35) } else { grey(60) }));
 }

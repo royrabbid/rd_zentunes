@@ -19,6 +19,11 @@ const JUNK: &[&str] = &[
     "bdrip", "brrip", "dvdrip", "hdtv", "hdrip", "remux", "aac", "ac3", "dts",
 ];
 
+/// Whether words like "1080p" are in it. `s` is lower case.
+pub fn is_junk(s: &str) -> bool {
+    s.split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|w| JUNK.contains(&w))
+}
+
 struct Mark {
     start: usize,
     end: usize,

@@ -50,6 +50,7 @@ if command -v apt-get >/dev/null; then
             break
         fi
     done
+    command -v mkvpropedit >/dev/null || missing+=(mkvtoolnix) # writes tags into MKV videos
     [ \${#missing[@]} = 0 ] || pkexec apt-get install -y "\${missing[@]}"
 fi
 exec "$app/rd_zentunes" "\$@"

@@ -30,6 +30,23 @@ install_video() {
     elif have zypper; then as_root zypper --non-interactive install libmpv2
     fi
 }
+# mkvpropedit writes tags into MKV videos.
+tags_ok() { have mkvpropedit; }
+install_tags() {
+    echo "Installing MKVToolNix, which writes tags into MKV videos..."
+    if have apt-get; then as_root apt-get install -y mkvtoolnix
+    elif have dnf; then as_root dnf install -y mkvtoolnix
+    elif have pacman; then as_root pacman -S --needed --noconfirm mkvtoolnix-cli
+    elif have zypper; then as_root zypper --non-interactive install mkvtoolnix
+    fi
+}
+# Asks for the password only once: without it, everything else still works.
+install_tags_once() {
+    local asked="${XDG_DATA_HOME:-$HOME/.local/share}/rd_zentunes/asked-for-mkvtoolnix"
+    [ -e "$asked" ] && return 1
+    mkdir -p "${asked%/*}" && : > "$asked"
+    install_tags
+}
 rust_ok() {
     local v
     v="$(cargo --version 2>/dev/null | cut -d' ' -f2)"
@@ -58,6 +75,10 @@ install_deps() {
     # Music plays without it, so this is not a reason to stop.
     if ! video_ok && ! { install_video && video_ok; }; then
         echo "libmpv could not be installed. Music will play, but videos will not." >&2
+    fi
+
+    if ! tags_ok && ! { install_tags_once && tags_ok; }; then
+        echo "MKVToolNix could not be installed. Tags of MKV videos will only be saved in the library." >&2
     fi
 
     # The Rust in most distributions is too old, so use the official installer.

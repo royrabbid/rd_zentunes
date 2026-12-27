@@ -38,7 +38,8 @@ pub struct Track {
     pub rating: u8,
     /// Its box in the list is not ticked: skipped when playing.
     pub unchecked: bool,
-    /// Tagged by hand: reading the file again does not change its tags.
+    /// Its tags were changed here and are not in the file yet, or cannot be:
+    /// reading the file again does not change them.
     pub tagged: bool,
     /// Taken out of the library by the user. Remembered, so that a scan does
     /// not add it again; its file is left alone.
@@ -91,7 +92,10 @@ impl Track {
         // A new file name without a series says less than the old one did.
         let vague = self.is_video() && self.album.is_empty() && !old.album.is_empty();
         if old.tagged || vague {
-            let o = old.clone();
+            let mut o = old.clone();
+            if o.title.is_empty() {
+                o.title = std::mem::take(&mut self.title);
+            }
             (self.title, self.artist, self.album_artist) = (o.title, o.artist, o.album_artist);
             (self.album, self.genre, self.composer) = (o.album, o.genre, o.composer);
             (self.disc, self.track_no, self.year) = (o.disc, o.track_no, o.year);
@@ -252,6 +256,9 @@ pub enum Repeat {
     One,
 }
 
+/// The usual accent colour: blue.
+pub const ACCENT: [u8; 3] = [96, 160, 245];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -270,6 +277,8 @@ pub struct Settings {
     pub video_columns: Vec<(Col, f32)>,
     pub video_sort: (Col, bool),
     pub grid_size: f32,
+    /// Red, green and blue of everything that is highlighted.
+    pub accent: [u8; 3],
     /// Templates that make file names from tags, for songs and for videos.
     pub song_names: Templates,
     pub video_names: Templates,
@@ -295,6 +304,7 @@ impl Default for Settings {
             video_columns: [Col::Name, Col::Time, Col::Album, Col::Disc, Col::Track, Col::Genre, Col::Rating, Col::Plays, Col::Year, Col::Source].map(|c| (c, c.default_width())).to_vec(),
             video_sort: (Col::Album, true),
             grid_size: 140.0,
+            accent: ACCENT,
             song_names: Templates::new(&["%6 - %3", "%1 - %3", "%6 - %1 - %3", "%1 - %2 - %6 - %3", "%6. %3"]),
             video_names: Templates::new(&["%2 %Dx%6 - %3", "%2 %Dx%6", "%2 S0%DE%6 - %3", "%2 S0%DE%6", "%6 - %3", "%3 (%4)"]),
             song_tags: Templates::new(&["%6 - %3", "%1 - %3", "%6 - %1 - %3", "%1 - %2 - %6 - %3", "%1 - %2\\%6 - %3", "%1 - %2 (%4)\\%6 - %3", "%1\\%2\\%6 - %3"]),
@@ -361,6 +371,10 @@ impl Library {
         if f.version < 4 {
             f.tracks.iter_mut().filter(|t| t.is_video() && t.title == format!("Episode {}", t.track_no)).for_each(|t| t.title.clear());
         }
+        // Before version 5, the titles inside of videos were not read.
+        if f.version < 5 {
+            f.tracks.iter_mut().filter(|t| t.is_video() && (t.title.is_empty() || !t.tagged)).for_each(|t| t.mtime = 0);
+        }
         let top = f.sources.iter().map(|s| s.id).chain(f.playlists.iter().map(|p| p.id)).chain(f.tracks.iter().map(|t| t.id)).max();
         Ok(Library {
             next_id: f.next_id.max(top.unwrap_or(0)),
@@ -384,7 +398,7 @@ impl Library {
         }
         let mut tracks: Vec<&Track> = self.tracks.values().collect();
         tracks.sort_unstable_by_key(|t| t.id);
-        let out = Out { version: 4, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
+        let out = Out { version: 5, next_id: self.next_id, settings: &self.settings, sources: &self.sources, playlists: &self.playlists, tracks };
         let write = || -> std::io::Result<()> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -599,7 +613,8 @@ impl Library {
         keys
     }
 
-    /// Changes the tags of songs and videos, here in the library and not in their files.
+    /// Changes the tags of songs and videos in the library. `filetags` then
+    /// writes them into the files.
     pub fn tag(&mut self, ids: &[u32], tags: &Tags) {
         for id in ids {
             let Some(t) = self.tracks.get_mut(id) else { continue };
@@ -614,6 +629,14 @@ impl Library {
             t.track_no = tags.track.unwrap_or(t.track_no);
             t.year = tags.year.unwrap_or(t.year);
             t.tagged = true;
+        }
+    }
+
+    /// The tags of a song are now in its file, which has a new date and size.
+    /// Not if they were changed again since.
+    pub fn stored(&mut self, id: u32, tags: &crate::tags::Values, mtime: i64, size: u64) {
+        if let Some(t) = self.tracks.get_mut(&id).filter(|t| crate::tags::values(t) == *tags) {
+            (t.tagged, t.mtime, t.size) = (false, mtime, size);
         }
     }
 

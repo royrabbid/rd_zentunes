@@ -1,8 +1,8 @@
 # rd_zentunes
 
 An offline library and player for music and videos kept on several drives. It has no
-store and no accounts, and it never connects to the Internet. It never changes
-or deletes your files; it only renames them when you use **Rename Files** in the tag editor.
+store and no accounts, and it never connects to the Internet. It never
+deletes your files. Tags you edit are written into them, and **Rename Files** renames them.
 
 ## Download and run
 
@@ -32,6 +32,7 @@ missing, on Ubuntu, Debian, Fedora, Arch, openSUSE and distributions based on th
 | Needed | For | Package on Ubuntu |
 |---|---|---|
 | libmpv | playing videos | `libmpv2`, or `libmpv1` on 22.04 |
+| MKVToolNix | writing tags into MKV and WebM videos | `mkvtoolnix` |
 | ALSA | sound | `libasound2-dev` |
 | OpenGL (GL and EGL) | drawing the window and videos | `libgl1`, `libegl1` |
 | libxkbcommon-x11 | the keyboard | `libxkbcommon-x11-0` |
@@ -156,9 +157,25 @@ files that lack a tag the template needs. Tags, ratings, playlists and artwork s
 
 The list shows the name tag. Without one, it shows the file name.
 
-New videos start with tags read from names such as `Robots.S01E02.The Move.mkv` or
-`Robots/Season 1/02 - The Move.mkv`. Tags you edit are kept in the library, not in the
-files, and stay when a file changes or moves inside its source.
+### Tags are in the files
+
+**Save** writes the tags into the files that you edited, and into no others. Other players
+and RD_Mtagger can read them.
+
+| Files | |
+|---|---|
+| MP3, M4A, AAC, FLAC, OGG, WAV, AIFF | All tags. Pictures and other tags in the file stay |
+| MKV, WebM, MP4, M4V, MOV | Name, series, season, episode, artist, genre and year, in the usual places for TV shows |
+| AVI | The same, in the free space at the start of the file. Other programs do not know the season |
+| Other videos, such as VOB, WMV and MPEG | These have no place for tags, so they stay in the library |
+
+Songs and MP4 videos are changed in a copy, which takes the place of the file only after
+its tags and sound were checked. If a file cannot be written, you are told, and its tags
+stay in the library. Pictures you choose for albums and seasons are kept in the library too.
+
+New videos start with the title inside the file, unless it is advertising, and with tags
+read from names such as `Robots.S01E02.The Move.mkv` or
+`Robots/Season 1/02 - The Move.mkv`.
 
 ## Equalizer
 
@@ -179,6 +196,9 @@ presets and your own, and works for music and videos.
 | `Space` play or pause | `Ctrl+Left` / `Ctrl+Right` previous, next | `Ctrl+Up` / `Ctrl+Down` volume | `Ctrl+L` current song |
 | `Ctrl+F` search | `Ctrl+B` column browser | `Ctrl+I` song details | `Ctrl+N` new playlist |
 | `Ctrl+T` edit tags | `Ctrl+E` equalizer | `F` full-screen video | `F5` rescan |
+| `Ctrl+,` preferences | | | |
+
+**Edit > Preferences** has the colour of selections, pressed buttons and other highlights.
 
 Right-click the column headers to choose columns. Drag songs onto a playlist to add
 them, or inside a playlist to reorder them.
@@ -198,7 +218,7 @@ even if the music has moved to another drive.
 
 `src/sources.rs` finds drives, `scan.rs` reads tags, `library.rs` holds songs and
 playlists, `player.rs`, `video.rs` and `queue.rs` play. `eq.rs` is the
-equalizer, `series.rs` reads file names, `rename.rs` changes them, and `tags.rs` has the tools of the tag editor. `app.rs` is the window's state;
+equalizer, `series.rs` reads file names, `rename.rs` changes them, `filetags.rs`, `mkv.rs` and `avi.rs` write tags into files, and `tags.rs` has the tools of the tag editor. `app.rs` is the window's state;
 `chrome.rs`, `list.rs`, `covers.rs`, `stage.rs`, `mixer.rs` and `tagger.rs` draw it. `build-release.sh` runs
 the tests and builds; `deps.sh` installs what is missing.
 

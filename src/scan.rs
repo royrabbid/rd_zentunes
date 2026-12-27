@@ -28,6 +28,10 @@ pub enum Msg {
     },
 }
 
+pub fn mtime(meta: &std::fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
 fn wanted(name: &str) -> bool {
     !name.starts_with('.') && !matches!(name, "$RECYCLE.BIN" | "System Volume Information" | "lost+found")
 }
@@ -74,7 +78,7 @@ pub fn run(source: &Source, root: &Path, known: &HashMap<String, (i64, u64)>, st
             unreadable.push(rel);
             continue;
         };
-        let mtime = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        let mtime = mtime(&meta);
         if known.get(&rel) != Some(&(mtime, meta.len())) {
             if is_video && !video::is_really_video(path) {
                 continue;
@@ -120,18 +124,23 @@ pub fn read(path: &Path) -> Track {
 pub fn one(path: &Path, rel: &str, source: u32) -> std::io::Result<Track> {
     let meta = path.metadata()?;
     let mut t = if video::is_video(rel) { read_video(path, rel, &mut video::Probe::default()) } else { read(path) };
-    t.mtime = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    t.mtime = mtime(&meta);
     (t.path, t.size, t.source) = (rel.into(), meta.len(), source);
     Ok(t)
 }
 
-/// Names of videos come from their file names: the titles inside video files
-/// are often advertising.
+/// The tags of videos are those that this app wrote into them. In others, the
+/// title in the file counts, and the rest comes from the file name.
 fn read_video(path: &Path, rel: &str, probe: &mut video::Probe) -> Track {
     let options = ParseOptions::new().read_cover_art(false);
     let mut t = std::panic::catch_unwind(|| read_tags(path, options)).ok().flatten().unwrap_or_default();
     t.path = rel.into();
     t.guess_series();
+    match crate::filetags::of_video(path) {
+        Ok(v) => crate::filetags::take(&mut t, v),
+        Err(title) if crate::filetags::is_title(&title) => t.title = title.trim().into(),
+        Err(_) => {}
+    }
     if t.millis == 0 {
         t.millis = probe.millis(path);
     }

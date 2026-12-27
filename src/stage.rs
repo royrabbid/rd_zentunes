@@ -230,7 +230,7 @@ impl App {
         }
         let (part, now) = self.scrubber(ui, track.expand2(vec2(0.0, 8.0)), track, "stage scrub", t.millis, out);
         p.rect_filled(track, 3.0, fade(Color32::from_white_alpha(70)));
-        p.rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * part, track.bottom())), 3.0, fade(paint::BLUE));
+        p.rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * part, track.bottom())), 3.0, fade(paint::accent()));
         let knob = pos2(track.left() + track.width() * part, y);
         p.circle_filled(knob, 7.0, fade(Color32::WHITE));
         p.text(track.left_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, text::clock(now), font(12.5), fade(Color32::WHITE));
@@ -243,7 +243,7 @@ impl App {
         s.show(ui, area);
         let r = ui.interact(area, Id::unique("small stage"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show the video large");
         if r.hovered() {
-            ui.painter().rect_stroke(area, 0.0, Stroke::new(2.0, paint::BLUE), StrokeKind::Inside);
+            ui.painter().rect_stroke(area, 0.0, Stroke::new(2.0, paint::accent()), StrokeKind::Inside);
         }
         if r.clicked() {
             out.push(Cmd::Watch(true));

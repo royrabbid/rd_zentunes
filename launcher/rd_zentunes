@@ -1,10 +1,12 @@
 #!/bin/bash
-# Starts the release build. Without one, or if any library it needs is missing,
-# run.sh installs what is missing and builds it first.
+# Starts the release build. If something it needs is missing, installs only
+# that. Without a build, run.sh makes one first.
 project="$(dirname "$(dirname "$(readlink -f "$0")")")"
 app="$project/target/release/rd_zentunes"
 . "$project/deps.sh"
-if [ ! -x "$app" ] || ! libs_ok || ! video_ok; then
+if [ ! -x "$app" ] || ! libs_ok; then
     exec "$project/run.sh" "$@"
 fi
+video_ok || install_video
+tags_ok || install_tags_once
 exec "$app" "$@"

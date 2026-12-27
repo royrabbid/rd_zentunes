@@ -1,5 +1,5 @@
 //! What the tag editor does to tags: templates, letter case, find and replace.
-//! It works as in RD_Mtagger, on the tags kept in the library.
+//! It works as in RD_Mtagger. `filetags` writes the result into the files.
 use crate::library::{Tags, Track};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,10 @@ pub enum Field {
 }
 
 use Field::*;
+
+/// Says in a video that its tags come from this app, so they count more than
+/// the name of the file.
+pub const MARK: &str = "RD_ZENTUNES";
 
 /// The text of each field, in the order of `Field::ALL`.
 pub type Values = [String; 9];

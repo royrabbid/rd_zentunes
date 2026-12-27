@@ -71,7 +71,7 @@ impl App {
                     let resp = ui.interact(art.with_max_y(art.bottom() + 46.0), Id::unique(("album", i)), Sense::click());
                     let p = ui.painter();
                     if on {
-                        p.rect_filled(art.expand(4.0), 3.0, paint::BLUE);
+                        p.rect_filled(art.expand(4.0), 3.0, paint::accent());
                     }
                     cover(self, p, art, &a.key, &a.tracks, ready);
                     let text = |n: f32| Rect::from_min_size(art.left_bottom() + vec2(0.0, 5.0 + 14.0 * n), vec2(size, 14.0));

@@ -1,6 +1,7 @@
 //! Colours, gradients and small hand-drawn icons.
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const fn grey(v: u8) -> Color32 {
     Color32::from_gray(v)
@@ -10,13 +11,46 @@ pub const TEXT: Color32 = grey(226);
 pub const OFFLINE: Color32 = grey(100);
 /// Something needs a look.
 pub const WARN: Color32 = Color32::from_rgb(245, 165, 70);
-pub const BLUE: Color32 = Color32::from_rgb(96, 160, 245);
 pub const BACK: Color32 = Color32::from_rgb(28, 29, 32);
 pub const STRIPE: Color32 = Color32::from_rgb(35, 37, 41);
 pub const SIDEBAR: Color32 = Color32::from_rgb(40, 42, 47);
 pub const LINE: Color32 = grey(14);
-const SELECT_TOP: Color32 = Color32::from_rgb(62, 114, 184);
-const SELECT_BOTTOM: Color32 = Color32::from_rgb(36, 80, 144);
+
+/// The accent colour, as 0xRRGGBB. Everything highlighted comes from it.
+static ACCENT: AtomicU32 = AtomicU32::new(0);
+
+pub fn accent() -> Color32 {
+    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Changes the accent colour of the whole window.
+pub fn set_accent(ctx: &egui::Context, [r, g, b]: [u8; 3]) {
+    let new = u32::from_be_bytes([0, r, g, b]);
+    if ACCENT.swap(new, Ordering::Relaxed) != new {
+        let fill = filled();
+        ctx.all_styles_mut(|s| {
+            s.visuals.selection.bg_fill = fill;
+            s.visuals.selection.stroke.color = Color32::WHITE;
+            s.visuals.hyperlink_color = accent();
+            s.visuals.text_cursor.stroke.color = accent();
+        });
+    }
+}
+
+/// The accent colour, dark enough for white text on it.
+fn deep(light: f32) -> Color32 {
+    let c = accent();
+    let shine = (0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())).max(1.0);
+    let part = (light / shine).min(1.0);
+    let f = |v: u8| (f32::from(v) * part) as u8;
+    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
+/// For buttons that are pressed or on.
+pub fn filled() -> Color32 {
+    deep(94.0)
+}
 
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
@@ -52,13 +86,17 @@ pub fn setup(ctx: &egui::Context) {
             id.size = 12.5;
         }
         s.visuals = egui::Visuals::dark();
-        s.visuals.selection.bg_fill = Color32::from_rgb(48, 98, 168);
         s.visuals.override_text_color = Some(TEXT);
         s.visuals.slider_trailing_fill = true;
         s.interaction.selectable_labels = false;
         s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.spacing.scroll.fade.strength = 0.0;
     });
+}
+
+/// The heading of the column that sorts the list.
+pub fn heading(p: &Painter, r: Rect) {
+    gradient(p, r, 0.0, deep(98.0), deep(68.0));
 }
 
 /// A rectangle with rounded corners and a gradient from top to bottom.
@@ -92,7 +130,7 @@ impl SignumXy for egui::Vec2 {
 }
 
 pub fn selection(p: &Painter, r: Rect) {
-    gradient(p, r, 0.0, SELECT_TOP, SELECT_BOTTOM);
+    gradient(p, r, 0.0, deep(108.0), deep(76.0));
 }
 
 /// One line of text that ends in "…" when it does not fit.

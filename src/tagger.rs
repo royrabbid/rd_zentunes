@@ -2,7 +2,7 @@
 //! and tools for many at once. Laid out like RD_Mtagger.
 use crate::app::{App, Cmd};
 use crate::chrome::item;
-use crate::paint::{self, bold, cell, font, gradient, grey, BLUE, LINE, STRIPE, TEXT};
+use crate::paint::{self, bold, cell, font, gradient, grey, accent, LINE, STRIPE, TEXT};
 use eframe::egui::{self, pos2, vec2, Align, Button, Color32, Id, Key, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 use rd_zentunes::library::{Settings, Tags, Track};
 use rd_zentunes::tags::{self, Case, Field, FileInfo, Reading, Templates, Values};
@@ -14,6 +14,8 @@ const ROW: f32 = 19.0;
 struct Row {
     id: u32,
     path: String,
+    /// Its tags are only in the library so far.
+    unwritten: bool,
     before: Values,
     now: Values,
 }
@@ -91,7 +93,7 @@ impl Form {
         Some(Form {
             any_tagged: tracks.iter().any(|t| t.tagged),
             chosen: (0..tracks.len()).collect(),
-            rows: tracks.iter().map(|t| Row { id: t.id, path: t.path.clone(), before: tags::values(t), now: tags::values(t) }).collect(),
+            rows: tracks.iter().map(|t| Row { id: t.id, path: t.path.clone(), unwritten: t.tagged, before: tags::values(t), now: tags::values(t) }).collect(),
             video,
             anchor: 0,
             undo: Vec::new(),
@@ -209,16 +211,16 @@ impl Form {
                 out.push(Cmd::Untag(self.rows.iter().map(|r| r.id).collect()));
                 close = true;
             }
-            ui.label(RichText::new("Tags are saved in your library, not in the files.").size(11.0).color(grey(135)));
+            ui.label(RichText::new("Save writes the tags into the files.").size(11.0).color(grey(135)));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let dirty = self.dirty();
                 let mut save = Button::new(RichText::new("   Save   ").color(Color32::WHITE));
                 if dirty {
-                    save = save.fill(Color32::from_rgb(50, 104, 176));
+                    save = save.fill(paint::filled());
                 }
                 let key = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
-                if (ui.add_enabled(dirty, save).on_hover_text("Ctrl+S").clicked() || key) && dirty {
-                    let changed = self.rows.iter().map(|r| (r.id, tags::changes(&r.before, &r.now))).filter(|(_, t)| *t != Tags::default()).collect();
+                if (ui.add_enabled(dirty || self.any_tagged, save).on_hover_text("Ctrl+S").clicked() || key) && (dirty || self.any_tagged) {
+                    let changed = self.rows.iter().map(|r| (r, tags::changes(&r.before, &r.now))).filter(|(r, t)| r.unwritten || *t != Tags::default()).map(|(r, t)| (r.id, t)).collect();
                     out.push(Cmd::Tag(changed));
                     close = true;
                 }
@@ -228,7 +230,7 @@ impl Form {
                     self.rows.iter_mut().for_each(|r| r.now.clone_from(&r.before));
                 }
                 close |= ui.button(if dirty { "Cancel" } else { "Close" }).clicked();
-                ui.label(RichText::new(&self.note).size(11.5).color(BLUE));
+                ui.label(RichText::new(&self.note).size(11.5).color(accent()));
             });
         });
         close
@@ -370,7 +372,7 @@ impl Form {
                 };
                 good += usize::from(line.is_ok());
                 let text = match line {
-                    Ok(t) => RichText::new(t).color(BLUE),
+                    Ok(t) => RichText::new(t).color(accent()),
                     Err(e) => RichText::new(e).color(paint::WARN),
                 };
                 ui.add(egui::Label::new(text.size(12.0)).truncate());

@@ -10,8 +10,8 @@ use rd_zentunes::player::Event;
 use rd_zentunes::queue::Queue;
 use rd_zentunes::sources::{self, Source};
 use rd_zentunes::text::{self, fold};
-use rd_zentunes::tags::Templates;
-use rd_zentunes::{import, rename, scan, video};
+use rd_zentunes::tags::{self, Templates, Values};
+use rd_zentunes::{filetags, import, rename, scan, video};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -117,6 +117,9 @@ pub enum Cmd {
     ToggleBrowser,
     ToggleArtwork,
     GridSize(f32),
+    /// Red, green and blue of everything that is highlighted.
+    Accent([u8; 3]),
+    Preferences,
     About,
     Quit,
 }
@@ -129,6 +132,7 @@ pub enum Dialog {
     Tags(Box<Form>),
     /// The name for an equalizer preset.
     SavePreset(String),
+    Preferences,
     About,
 }
 
@@ -158,6 +162,31 @@ struct Watch {
     heard: Instant,
     /// The check stops when this is dropped.
     _alive: Arc<()>,
+}
+
+/// Writes tags into files, one after the other.
+struct Writer {
+    jobs: Option<Sender<(u32, PathBuf, Values)>>,
+    done: Receiver<(u32, Values, Result<(i64, u64), String>)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// The files that are still to be written.
+    left: Vec<u32>,
+    failed: Vec<String>,
+}
+
+impl Writer {
+    fn new(ctx: egui::Context) -> Self {
+        let (jobs, todo) = channel::<(u32, PathBuf, Values)>();
+        let (tx, done) = channel();
+        let thread = std::thread::spawn(move || {
+            for (id, path, tags) in todo {
+                let r = filetags::write(&path, &tags);
+                let _ = tx.send((id, tags, r));
+                ctx.request_repaint();
+            }
+        });
+        Writer { jobs: Some(jobs), done, thread: Some(thread), left: Vec::new(), failed: Vec::new() }
+    }
 }
 
 /// News about the artwork of an album or season.
@@ -198,6 +227,7 @@ pub struct App {
     pub scans: HashMap<u32, Scan>,
     scan_tx: Sender<scan::Msg>,
     scan_rx: Receiver<scan::Msg>,
+    writer: Writer,
     pick_tx: Sender<(Pick, PathBuf)>,
     pick_rx: Receiver<(Pick, PathBuf)>,
 
@@ -244,6 +274,7 @@ impl App {
             dialog = Some(Dialog::Message("Your library could not be opened".into(), format!("{e}{place}\n\nStarting with an empty library.")));
             Library::default()
         });
+        paint::set_accent(ctx, lib.settings.accent);
         let wake = |ctx: &egui::Context| {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
@@ -285,6 +316,7 @@ impl App {
             watch_tx,
             watch_rx,
             scans: HashMap::new(),
+            writer: Writer::new(cc.egui_ctx.clone()),
             scan_tx,
             scan_rx,
             pick_tx,
@@ -512,6 +544,45 @@ impl App {
         self.changed();
     }
 
+    /// Puts the tags of the library into the files of these.
+    fn write_tags(&mut self, ids: &[u32]) {
+        for t in ids.iter().filter_map(|id| self.lib.tracks.get(id)) {
+            match self.path(t).filter(|_| !t.missing) {
+                Some(p) => {
+                    if let Some(jobs) = &self.writer.jobs {
+                        let _ = jobs.send((t.id, p, tags::values(t)));
+                        self.writer.left.push(t.id);
+                    }
+                }
+                None => self.writer.failed.push(format!("{}: the file is not there now", t.file_name())),
+            }
+        }
+    }
+
+    fn poll_writer(&mut self) {
+        while let Ok((id, tags, done)) = self.writer.done.try_recv() {
+            if let Some(i) = self.writer.left.iter().position(|x| *x == id) {
+                self.writer.left.remove(i);
+            }
+            match done {
+                Ok((mtime, size)) => self.lib.stored(id, &tags, mtime, size),
+                Err(e) => self.writer.failed.push(format!("{}: {e}", self.lib.tracks.get(&id).map_or("", |t| t.file_name()))),
+            }
+            self.unsaved = true;
+        }
+        if self.writer.left.is_empty() && !self.writer.failed.is_empty() && self.dialog.is_none() {
+            let failed = std::mem::take(&mut self.writer.failed);
+            let more = if failed.len() > 8 { format!("\n… and {} more", failed.len() - 8) } else { String::new() };
+            let text = format!("{}{more}\n\nThese tags are only in your library. Open the tag editor and press Save to try again.", failed.iter().take(8).cloned().collect::<Vec<_>>().join("\n"));
+            self.dialog = Some(Dialog::Message("Some tags are not in their files".into(), text));
+        }
+    }
+
+    /// How many files still wait for their tags.
+    pub fn writing(&self) -> usize {
+        self.writer.left.len()
+    }
+
     /// Gives files the names from the tag editor, on the drive and in the library.
     fn rename_files(&mut self, list: Vec<(u32, String)>, turn: Turn) {
         let (mut items, mut moves, mut errors) = (Vec::new(), Vec::new(), Vec::new());
@@ -520,6 +591,10 @@ impl App {
             // A scan that already passed it would report the old name.
             if self.scans.contains_key(&t.source) {
                 errors.push(format!("{}: its source is being scanned, try again when that is done", t.file_name()));
+                continue;
+            }
+            if self.writer.left.contains(&id) {
+                errors.push(format!("{}: its tags are being written, try again when that is done", t.file_name()));
                 continue;
             }
             match (self.path(t), self.root(t.source)) {
@@ -1361,6 +1436,7 @@ impl App {
                 self.dialog = Form::new(self, &ids).map(|f| Dialog::Tags(Box::new(f)));
             }
             Cmd::Tag(list) => {
+                let ids: Vec<u32> = list.iter().map(|x| x.0).collect();
                 let mut moved = Vec::new();
                 for (id, tags) in list {
                     let Some(old) = self.lib.tracks.get(&id).map(Track::album_key) else { continue };
@@ -1372,6 +1448,7 @@ impl App {
                 }
                 self.move_art(moved);
                 self.art.get_mut().none.clear();
+                self.write_tags(&ids);
                 self.changed();
             }
             Cmd::RenameFiles(list, turn) => self.rename_files(list, turn),
@@ -1385,6 +1462,12 @@ impl App {
                 } = set;
                 self.unsaved = true;
             }
+            Cmd::Accent(c) => {
+                self.lib.settings.accent = c;
+                paint::set_accent(&self.ctx, c);
+                self.unsaved = true;
+            }
+            Cmd::Preferences => self.dialog = Some(Dialog::Preferences),
             Cmd::Untag(ids) => {
                 self.lib.untag(&ids);
                 self.changed();
@@ -1482,6 +1565,7 @@ impl App {
             (c, Key::E, Some(Cmd::ToggleEq)),
             (c, Key::R, one.map(Cmd::Reveal)),
             (c, Key::Q, Some(Cmd::Quit)),
+            (c, Key::Comma, Some(Cmd::Preferences)),
             (n, Key::F5, Some(Cmd::Rescan(None))),
         ] {
             if hit(m, k) {
@@ -1593,6 +1677,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_sources();
         self.poll_scans();
+        self.poll_writer();
         self.poll_art();
         self.poll_player();
         // Not on every step of a drag: the video player gets these one by one.
@@ -1658,6 +1743,12 @@ impl eframe::App for App {
             s.stop.store(true, Ordering::Relaxed);
         }
         self.player.stop();
+        // What was saved in the tag editor still goes into the files.
+        self.writer.jobs = None;
+        if let Some(t) = self.writer.thread.take() {
+            let _ = t.join();
+        }
+        self.poll_writer();
         self.player.video = None; // while the window still exists
         self.save();
     }

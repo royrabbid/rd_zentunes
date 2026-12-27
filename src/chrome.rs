@@ -7,6 +7,11 @@ use rd_zentunes::library::{Auto, Col, Repeat, View};
 use rd_zentunes::text;
 
 const VIEWS: [(View, &str); 4] = [(View::List, "as List"), (View::AlbumList, "as Album List"), (View::Grid, "as Grid"), (View::CoverFlow, "as Cover Flow")];
+/// Colours to choose from, the usual one first.
+const ACCENTS: [([u8; 3], &str); 9] = [
+    (rd_zentunes::library::ACCENT, "Blue"), ([60, 190, 200], "Teal"), ([90, 195, 105], "Green"), ([225, 190, 60], "Yellow"), ([240, 145, 60], "Orange"),
+    ([235, 90, 85], "Red"), ([240, 115, 170], "Pink"), ([165, 125, 240], "Purple"), ([165, 172, 182], "Grey"),
+];
 const HEADER: Color32 = Color32::from_rgb(140, 150, 168);
 
 pub fn item(ui: &mut Ui, out: &mut Vec<Cmd>, label: &str, key: &str, enabled: bool, cmd: Cmd) {
@@ -64,6 +69,8 @@ impl App {
                 ui.separator();
                 item(ui, out, "Remove from Playlist", "Delete", one.is_some() && matches!(self.nav, Nav::Playlist(_)), Cmd::RemoveFromPlaylist);
                 item(ui, out, "Remove from Library…", if matches!(self.nav, Nav::Playlist(_)) { "" } else { "Delete" }, one.is_some() && self.nav != Nav::Removed, Cmd::AskRemove(picked.clone()));
+                ui.separator();
+                item(ui, out, "Preferences…", "Ctrl+,", true, Cmd::Preferences);
             });
             ui.menu_button("View", |ui| {
                 for (v, label) in VIEWS {
@@ -146,7 +153,7 @@ impl App {
         let (up, low) = if self.show_eq { (30, 46) } else if eq.hovered() { (118, 86) } else { (98, 68) };
         gradient(&p, b, 4.0, grey(up), grey(low));
         p.rect_stroke(b, 4.0, Stroke::new(1.0, grey(20)), StrokeKind::Middle);
-        crate::mixer::icon(&p, b.center(), if self.lib.settings.eq.on { paint::BLUE } else { grey(215) });
+        crate::mixer::icon(&p, b.center(), if self.lib.settings.eq.on { paint::accent() } else { grey(215) });
         if eq.clicked() {
             out.push(Cmd::ToggleEq);
         }
@@ -166,7 +173,7 @@ impl App {
             if on {
                 gradient(&p, b.shrink(0.5), 3.0, grey(30), grey(46));
             }
-            paint::view_icon(&p, b.center(), v, if on { paint::BLUE } else { grey(210) });
+            paint::view_icon(&p, b.center(), v, if on { paint::accent() } else { grey(210) });
             if i > 0 {
                 p.vline(b.left(), b.y_range(), Stroke::new(1.0, grey(34)));
             }
@@ -261,6 +268,9 @@ impl App {
     }
 
     pub fn scanning(&self) -> Option<String> {
+        if self.writing() > 0 {
+            return Some(format!("Writing tags — {} files left", self.writing()));
+        }
         let (id, s) = self.scans.iter().min_by_key(|s| s.0)?;
         Some(format!("Looking through {} — {} files so far", self.lib.source_name(*id), text::thousands(s.files)))
     }
@@ -313,7 +323,7 @@ impl App {
             let rest = ui.available_size().max(vec2(0.0, 30.0));
             let (r, space) = ui.allocate_exact_size(rest, Sense::hover());
             if space.dnd_hover_payload::<Songs>().is_some() {
-                cell(ui.painter(), Rect::from_min_size(r.min + vec2(18.0, 0.0), vec2(r.width() - 20.0, 22.0)), "New playlist", font(12.0), paint::BLUE, Align::Min);
+                cell(ui.painter(), Rect::from_min_size(r.min + vec2(18.0, 0.0), vec2(r.width() - 20.0, 22.0)), "New playlist", font(12.0), paint::accent(), Align::Min);
             }
             if let Some(s) = space.dnd_release_payload::<Songs>() {
                 out.push(Cmd::NewPlaylist(s.0.clone()));
@@ -331,7 +341,7 @@ impl App {
         }
         let accepts = if let Nav::Playlist(id) = nav { Some(id) } else { None };
         if accepts.is_some() && resp.dnd_hover_payload::<Songs>().is_some() {
-            p.rect_stroke(r.shrink(1.0), 4.0, Stroke::new(2.0, paint::BLUE), StrokeKind::Inside);
+            p.rect_stroke(r.shrink(1.0), 4.0, Stroke::new(2.0, paint::accent()), StrokeKind::Inside);
         }
         if let (Some(id), Some(s)) = (accepts, resp.dnd_release_payload::<Songs>()) {
             out.push(Cmd::AddTo(id, s.0.clone()));
@@ -429,7 +439,7 @@ impl App {
         gradient(&p, r, 0.0, grey(64), grey(42));
         p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, grey(12)));
         let s = &self.lib.settings;
-        let on = |b: bool| if b { paint::BLUE } else { grey(205) };
+        let on = |b: bool| if b { paint::accent() } else { grey(205) };
         for (i, (tip, cmd)) in [("New playlist", Cmd::NewPlaylist(Vec::new())), ("Shuffle", Cmd::Shuffle), ("Repeat", Cmd::Repeat), ("Show or hide artwork", Cmd::ToggleArtwork)].into_iter().enumerate() {
             let b = Rect::from_center_size(pos2(r.left() + 24.0 + 34.0 * i as f32, r.center().y), vec2(30.0, 18.0));
             let resp = ui.interact(b, Id::unique(("status", i)), Sense::click()).on_hover_text(tip);
@@ -536,6 +546,32 @@ impl App {
                         close |= ui.button("Cancel").clicked();
                     });
                 }
+                Dialog::Preferences => {
+                    title(ui, "Preferences");
+                    ui.label("Colour of selections, buttons that are on, and everything else that stands out");
+                    let mut now = self.lib.settings.accent;
+                    ui.horizontal(|ui| {
+                        for (c, name) in ACCENTS {
+                            let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                            ui.painter().circle_filled(r.center(), 11.0, Color32::from_rgb(c[0], c[1], c[2]));
+                            if c == now || resp.hovered() {
+                                ui.painter().circle_stroke(r.center(), 14.0, Stroke::new(2.0, if c == now { Color32::WHITE } else { grey(120) }));
+                            }
+                            if resp.on_hover_text(name).clicked() {
+                                now = c;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Any other colour");
+                        ui.spacing_mut().interact_size = vec2(60.0, 22.0);
+                        ui.color_edit_button_srgb(&mut now);
+                    });
+                    if now != self.lib.settings.accent {
+                        out.push(Cmd::Accent(now));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| close = ui.button("   OK   ").clicked() || enter);
+                }
                 Dialog::About => {
                     title(ui, &format!("rd_zentunes {}", env!("CARGO_PKG_VERSION")));
                     ui.label("Your music and videos, from all your drives. No store, no accounts, and it never connects to the Internet.");
@@ -564,7 +600,7 @@ impl App {
                 ui.label(&t.artist);
                 ui.label(&t.album);
                 let (r, stars) = ui.allocate_exact_size(vec2(80.0, 18.0), Sense::click());
-                crate::list::stars(ui.painter(), r, t.rating, true, paint::BLUE);
+                crate::list::stars(ui.painter(), r, t.rating, true, paint::accent());
                 if let (true, Some(at)) = (stars.clicked(), stars.interact_pointer_pos()) {
                     out.push(Cmd::Rate(vec![id], crate::list::rating_at(r, at.x, t.rating)));
                 }

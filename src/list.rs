@@ -1,7 +1,7 @@
 //! The song list, the album list and the column browser.
 use crate::app::{App, Cmd, Nav, Songs};
 use crate::chrome::{ink, item};
-use crate::paint::{self, bold, cell, font, gradient, grey, BLUE, LINE, STRIPE, TEXT};
+use crate::paint::{self, bold, cell, font, gradient, grey, accent, LINE, STRIPE, TEXT};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CursorIcon, Frame, Id, Panel, Rect, ScrollArea, Sense, Stroke, Ui};
 use rd_zentunes::library::{Album, Col, Track, View};
 use rd_zentunes::text;
@@ -316,7 +316,7 @@ impl App {
         let color = ink(on, ready);
         let number = Rect::from_min_size(r.min, vec2(NUMBER - 10.0, ROW));
         if self.playing == Some(id) {
-            paint::speaker(p, number.right_center() - vec2(6.0, 0.0), if self.player.is_playing() { 2 } else { 0 }, if on { Color32::WHITE } else { BLUE });
+            paint::speaker(p, number.right_center() - vec2(6.0, 0.0), if self.player.is_playing() { 2 } else { 0 }, if on { Color32::WHITE } else { accent() });
         } else if t.missing {
             cell(p, number, "!", bold(12.0), color, Align::Max);
         } else {
@@ -377,14 +377,14 @@ impl App {
             let n = group().len();
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drag")));
             let tag = Rect::from_min_size(at + vec2(12.0, 8.0), vec2(if n == 1 { 180.0 } else { 70.0 }, 18.0));
-            p.rect_filled(tag, 9.0, BLUE);
+            p.rect_filled(tag, 9.0, accent());
             let label = if n == 1 { t.name().to_string() } else { format!("{n} items") };
             cell(&p, tag.shrink2(vec2(8.0, 0.0)), &label, font(11.5), Color32::WHITE, Align::Min);
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         if self.manual_order() {
             if resp.dnd_hover_payload::<Songs>().is_some() {
-                ui.painter().hline(resp.rect.x_range(), resp.rect.top(), Stroke::new(2.0, BLUE));
+                ui.painter().hline(resp.rect.x_range(), resp.rect.top(), Stroke::new(2.0, accent()));
             }
             if let Some(s) = resp.dnd_release_payload::<Songs>() {
                 out.push(Cmd::MoveTo(s.0.clone(), index));
@@ -461,7 +461,7 @@ impl App {
             }
             let on = sorted.filter(|s| s.0 == *col);
             if on.is_some() {
-                gradient(&p, h, 0.0, Color32::from_rgb(66, 102, 152), Color32::from_rgb(44, 72, 114));
+                paint::heading(&p, h);
             }
             cell(&p, h.shrink2(vec2(6.0, 0.0)), self.col_label(*col), if on.is_some() { bold(11.5) } else { font(11.5) }, TEXT, Align::Min);
             if let Some((_, up)) = on {
