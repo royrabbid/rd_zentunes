@@ -70,4 +70,9 @@ the tests and builds; `deps.sh` installs what is missing.
 
 ## License
 
-Free for everyone to use, change and share, under the [MIT License](LICENSE).
+Copyright (C) 2026 Rod (royrabbid)
+
+rd_zentunes is free software: you can use, share and change it under the terms of
+the [GNU General Public License](LICENSE), version 3 or, at your option, any later
+version. If you share a changed version, it must stay free under the same license,
+with its source code available. It comes with no warranty.
