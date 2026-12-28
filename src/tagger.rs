@@ -1,5 +1,5 @@
 //! The tag editor: the files in a table, the tags of the chosen ones below,
-//! and tools for many at once. Laid out like RD_Mtagger.
+//! and tools for many at once. Laid out like rd_Media_Tagger.
 use crate::app::{App, Cmd};
 use crate::chrome::item;
 use crate::paint::{self, bold, cell, font, gradient, grey, accent, LINE, STRIPE, TEXT};

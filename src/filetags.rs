@@ -165,7 +165,7 @@ fn with_copy(path: &Path, progress: &AtomicU32, change: impl Fn(&Path) -> Result
     done
 }
 
-// ---- Songs, as RD_Mtagger does it
+// ---- Songs, as rd_Media_Tagger does it
 
 fn set(tag: &mut Tag, f: Field, value: &str) {
     let keys: &[ItemKey] = match f {

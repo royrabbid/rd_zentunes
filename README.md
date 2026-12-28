@@ -143,7 +143,7 @@ The `▾` beside each field offers the names already in your library.
 
 ### Templates
 
-They work as in RD_Mtagger, in both directions: `%2 %Dx%6 - %3` reads or makes
+They work as in rd_Media_Tagger, in both directions: `%2 %Dx%6 - %3` reads or makes
 `Robots 1x02 - The Move`. The editor shows what each file gets before anything happens.
 
 | | |
@@ -163,7 +163,7 @@ The list shows the name tag. Without one, it shows the file name.
 ### Tags are in the files
 
 **Save** writes the tags into the files that you edited, and into no others. Other players
-and RD_Mtagger can read them.
+and rd_Media_Tagger can read them.
 
 | Files | |
 |---|---|

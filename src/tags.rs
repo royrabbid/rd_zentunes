@@ -1,5 +1,5 @@
 //! What the tag editor does to tags: templates, letter case, find and replace.
-//! It works as in RD_Mtagger. `filetags` writes the result into the files.
+//! It works as in rd_Media_Tagger. `filetags` writes the result into the files.
 use crate::library::{Tags, Track};
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +44,7 @@ impl Field {
     pub fn is_number(self) -> bool {
         matches!(self, Year | Disc | Track)
     }
-    /// The letter after "%" in a template, the same as in RD_Mtagger.
+    /// The letter after "%" in a template, the same as in rd_Media_Tagger.
     pub fn var(self) -> char {
         match self {
             Artist => '1',
@@ -463,9 +463,9 @@ mod tests {
         }
     }
 
-    /// The examples of RD_Mtagger, with numbers where the library has numbers.
+    /// The examples of rd_Media_Tagger, with numbers where the library has numbers.
     #[test]
-    fn templates_like_mtagger() {
+    fn templates_like_media_tagger() {
         let how = Reading::default();
         let get = |t: &str, p: &str| extract(t, p, how).unwrap().map(|v| v.into_iter().map(|(f, s)| format!("{}={s}", f.var())).collect::<Vec<_>>().join("|"));
         let some = |s: &str| Some(s.to_string());
